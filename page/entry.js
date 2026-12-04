@@ -1,6 +1,10 @@
 // 入口页：只负责把同一个框带到工作台。
-// 后台还没起来就自己重试，不提示用户运行 Open.cmd 或点按钮 —— 打开插件页这一步
-// 本身就会让 magpie 调 ZcodeEgressPlugin（ensureService），后台起来后自动进去。
+//
+// 不做 fetch 探活：插件页可能以 file:// 加载（安全上下文），从它请求
+// http://127.0.0.1 属于混合内容，浏览器会直接拦掉 —— 探活必然失败，页面会永远
+// 停在「正在自动重试」上。打开插件页这一步本身已经让 magpie 调
+// ZcodeEgressPlugin（ensureService），后台起来之后才会有这一页，所以拿到地址就
+// 直接跳。只有「桥接 / 端口选项暂时拿不到」这类宿主侧问题才自己重试。
 (() => {
   const status = document.getElementById("entry-status")
   let target = "", action = null, navigating = false
@@ -13,10 +17,6 @@
     navigating = true
     location.replace(target + (action ? "#action=" + encodeURIComponent(JSON.stringify(action)) : ""))
   }
-  // no-cors：只要知道「这个端口有人应答」，不需要读响应体，也就不受跨域限制。
-  const reachable = async (url) => {
-    try { await fetch(url, { mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(2500) }); return true } catch { return false }
-  }
   ;(async () => {
     for (let attempt = 1; ; attempt++) {
       try {
@@ -27,8 +27,7 @@
         if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("插件 port 选项无效")
         target = window.magpie.service || `http://127.0.0.1:${port}/`
         if (!target.endsWith("/")) target += "/"
-        status.textContent = "正在启动工作台…"
-        if (!await reachable(target)) throw new Error("后台服务正在启动")
+        status.textContent = "正在进入工作台…"
         // 宿主的供应商菜单动作在 hello 之后补发，等它到了再跳走
         await pause(120)
         open()
