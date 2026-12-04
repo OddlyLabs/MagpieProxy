@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url"
 import { setTimeout as delay } from "node:timers/promises"
 import { loadConfig, saveConfig, loadSnapshot, writeSnapshot, loadRecords, clearRecords, dataDir, resolveBaseDir } from "./lib/store.mjs"
 import { loadState, syncAll } from "./lib/egress.mjs"
+import { ensureBackend } from "./lib/mihomo.mjs"
 import { loadBindings, migrateBindings, bindingOf, exitPortsOf, isMultiExit, proxyUrlOf, MAX_EXITS, exitsLimit } from "./lib/bindings.mjs"
 import { listProviders, managedIds } from "./lib/providers.mjs"
 import { authAccounts, magpieDir } from "./lib/accounts.mjs"
@@ -114,7 +115,7 @@ async function takeSeat(server) {
 }
 
 let lastCheckAt = 0, lastCheckResult = null, lastClaimAt = 0, lastClaimResult = null, lastPageSeen = 0
-let lastSnapshot = 0, lastCheckTick = 0, lastClaimTick = 0
+let lastSnapshot = 0, lastCheckTick = 0, lastClaimTick = 0, lastKernelTick = 0
 const panelActive = () => Date.now() - lastPageSeen < 12 * 60_000
 const tasks = new TaskRunner(() => { void feedPage() })
 const noteRequestId = (patch, result) => {
@@ -439,6 +440,13 @@ const tick = async () => {
   if (!tasks.active && now - lastCheckTick >= Math.max(2, Number(cfg.checkIntervalMin) || 10) * 60_000) {
     lastCheckTick = now
     void executeAction("check").catch((error) => slog(error.message))
+  }
+  // 内核看门狗：mihomo 挂了不该等到下一轮体检（默认 10 分钟）才发现，用户那边早就
+  // 「连不上」了。只做 ensureBackend —— 它按 pid 判断存活、带启动锁，重复调用也不会
+  // 并排拉起第二个内核。
+  if (!tasks.active && now - lastKernelTick >= 60_000) {
+    lastKernelTick = now
+    void ensureBackend(cfg, { log: slog }).catch((error) => slog(`内核看门狗：${String(error.message).slice(0, 160)}`))
   }
   if (!tasks.active && cfg.claimEnabled && inClaimWindow(cfg) && now - lastClaimTick >= Math.max(2, Number(cfg.claimIntervalMin) || 10) * 60_000) {
     lastClaimTick = now

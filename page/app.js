@@ -269,7 +269,7 @@ function render(snapshot, force = false) {
     // Nothing can be checked or assigned yet, and there is no health to summarise.
     document.querySelector('[data-act="check"]').dataset.unavailable = $("assign-button").dataset.unavailable = "true"
     $("overview").replaceChildren(); delete $("overview").dataset.key
-    $("root").replaceChildren(emptyState("inbox", "等待后台连接", "后台服务尚未提供数据。请稍后刷新，或在 magpie 中重新打开出口管家。", [btn("button secondary", "重新读取", () => refreshData())]))
+    $("root").replaceChildren(emptyState("inbox", "正在连接后台服务", "后台服务还没有响应，页面会自动重试，连上后自动显示数据。", []))
     syncBusy(); tick(); return
   }
   const stats = totals(snapshot)
@@ -1027,8 +1027,12 @@ function tick() {
   const notice = $("stale-notice")
   const missing = !at && Date.now() - openedAt > 12000
   notice.hidden = !stale && !missing
-  if (missing) notice.querySelector("span").textContent = "后台尚未提供数据。请点击重新读取；仍无法连接时，在插件目录运行 Open.cmd 或 Diagnose.cmd。"
-  else if (stale) notice.querySelector("span").textContent = lastReadError ? "后台连接暂时中断，当前显示上次记录。请重新读取，或运行 Open.cmd 恢复连接。" : `数据已 ${age(at).replace("前", "")}未更新，当前显示上次记录。`
+  // 断连时不要指挥用户去运行脚本或点按钮：后台和内核都会自己恢复，页面只管
+  // 按更快节奏重试，数据回来就自动刷新（readData 里 1.5 秒一次）。
+  const recovery = missing ? "正在连接后台服务，连上后会自动显示…"
+    : lastReadError ? "后台正在自动恢复连接，恢复后自动刷新，无需操作。"
+    : `数据已 ${age(at).replace("前", "")}未更新，正在自动刷新…`
+  if (notice.querySelector("span").textContent !== recovery) notice.querySelector("span").textContent = recovery
   for (const telemetry of document.querySelectorAll(".node-telemetry")) {
     const node = nodeIndex.get(telemetry.dataset.node), test = nodeTestState(node)
     const label = test.measured ? `TLS ${test.latency}${test.stale ? " · 历史" : ""}` : "尚无延迟记录"
@@ -1086,9 +1090,9 @@ function readData() {
       lastReadError = ""
       if ((window.__ZE__?.snapshot?.updated || 0) < (previous?.snapshot?.updated || 0)) window.__ZE__ = previous
       noteRequests(getSnapshot())
-      try { render(getSnapshot()) } catch (error) { console.error(error); toast("页面数据暂时无法显示，请刷新重试", "err") }
+      try { render(getSnapshot()) } catch (error) { console.error(error) }
     } else tick()
-    heartbeat(); scheduleRead(pending ? 2000 : 5000)
+    heartbeat(); scheduleRead(loaded ? (pending ? 2000 : 5000) : 1500)
   }
   const timeout = setTimeout(() => finish(false), 12_000)
   script.onload = () => finish(true); script.onerror = () => finish(false)

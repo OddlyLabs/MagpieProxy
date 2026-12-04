@@ -122,7 +122,7 @@ test("no supplier navigation is drawn before the first snapshot arrives", async 
   // supplier list is a floating card, which used to sit empty over the tabs.
   for (const width of [1000, 1280]) {
     await page.setViewportSize({ width, height: 900 }); await page.goto("/?scenario=waiting")
-    await expect(page.getByRole("heading", { name: "等待后台连接", exact: true })).toBeVisible()
+    await expect(page.getByRole("heading", { name: "正在连接后台服务", exact: true })).toBeVisible()
     await expect(page.locator("#provider-sidebar")).toBeHidden()
     await expect(page.locator("#provider-nav-toggle")).toBeHidden()
   }
