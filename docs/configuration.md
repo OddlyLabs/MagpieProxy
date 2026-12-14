@@ -19,11 +19,11 @@
 | `checkIntervalMin` | `10` | 体检间隔，范围 2–180 分钟。 |
 | `autoAssignNew` | `true` | 体检时为白名单内新发现的未绑定账号分配出口。 |
 | `claimEnabled` | `true` | 是否启用 ZCode 自动领取。 |
-| `claimHour` | `19` | 领取窗口的北京时间开始小时，0–23。 |
+| `claimHour` | `19` | 领取窗口的北京时间开始小时，0–23。当前默认 19:00 开窗，配合 6 小时窗口可覆盖 19:00、21:00 和跨午夜 00:00 档。 |
 | `claimMinute` | `0` | 开始分钟，0–59。 |
 | `claimIntervalMin` | `10` | 窗口内尝试间隔，2–180 分钟。 |
-| `claimWindowHours` | `6` | 领取窗口长度，1–24 小时，可跨午夜。 |
-| `versionSource` | `github` | ZCode 客户端版本查询来源：`local`、`github` 或 `mirror`。 |
+| `claimWindowHours` | `6` | 领取窗口长度，1–24 小时，可跨午夜；活动投放时间可能按批次调整，建议保留足够长的窗口。 |
+| `versionSource` | `github` | ZCode 客户端版本查询来源：`local`、`github` 或 `mirror`；远端从官方源码 `package.json` 读取，避免 release tag 落后导致活动投递被版本过滤。 |
 | `mirror` | 空字符串 | 可选的 GitHub 下载镜像前缀，需为完整 HTTP(S) 地址。 |
 | `unitStyle` | `zh` | 单位展示偏好，可选 `zh` 或 `en`。 |
 | `cronLock` | 空字符串 | 仅 Linux `/opt/zcode-egress` 旧部署使用；空值沿用 `/tmp/zcode-egress.lock`。普通任务使用插件数据目录中的跨平台进程锁。 |

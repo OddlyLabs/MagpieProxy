@@ -481,7 +481,8 @@ takeSeat(server).then(async () => {
     try { const cfg = cfg0(); migrateBindings(cfg, { log: slog }); syncAll(cfg0(), { log: slog }) } finally { release() }
   }
   catch (error) { slog("startup sync: " + String(error.message)) }
-  lastCheckTick = lastClaimTick = Date.now()
+  lastCheckTick = Date.now()
+  lastClaimTick = 0
   await feedPage()
   void versionRefresh()
   setInterval(() => { void tick().catch((error) => slog(error.message)) }, 5000)
