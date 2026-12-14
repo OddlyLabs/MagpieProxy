@@ -13,6 +13,7 @@
     return value
   }
   const actions = [], visibility = [], themes = []
+  let cachedSnapshot = null, cachedSnapshotTag = ""
   let acting = null, readyResolve
   function paint(theme) {
     if (!theme || typeof theme.dark !== "boolean") return
@@ -38,9 +39,30 @@
   }
   window.EgressService = {
     async readSnapshot() {
-      const status = await api("status")
-      if (status.service !== "magpie-zcode-egress") throw new Error("此端口运行的不是出口管家")
-      return { port: status.port, updated: status.snapshot?.updated || 0, snapshot: status.snapshot }
+      const headers = { "Content-Type": "application/json", "X-Egress-Token": token }
+      if (cachedSnapshotTag) headers["If-None-Match"] = cachedSnapshotTag
+      const response = await fetch(new URL("api/snapshot", location.href), { headers, signal: AbortSignal.timeout(15000) })
+      if (response.status === 304) {
+        if (!cachedSnapshot) throw new Error("后台返回了空的快照缓存")
+        const updatedHeader = response.headers.get("X-Snapshot-Updated"), lastPageSeenHeader = response.headers.get("X-Snapshot-Last-Page-Seen")
+        const updated = updatedHeader === null ? NaN : Number(updatedHeader)
+        const lastPageSeen = lastPageSeenHeader === null ? NaN : Number(lastPageSeenHeader)
+        cachedSnapshot = {
+          ...cachedSnapshot,
+          snapshot: cachedSnapshot.snapshot ? {
+            ...cachedSnapshot.snapshot,
+            ...(Number.isFinite(updated) ? { updated } : {}),
+            ...(Number.isFinite(lastPageSeen) ? { lastPageSeen } : {}),
+          } : null,
+        }
+      } else {
+        const status = await response.json()
+        if (!response.ok || status.ok === false) throw new Error(status.error || `HTTP ${response.status}`)
+        if (status.service !== "magpie-zcode-egress") throw new Error("此端口运行的不是出口管家")
+        cachedSnapshot = status
+        cachedSnapshotTag = response.headers.get("ETag") || ""
+      }
+      return { port: cachedSnapshot.port, updated: cachedSnapshot.snapshot?.updated || 0, snapshot: cachedSnapshot.snapshot }
     },
   }
   const act = (event) => { if (acting) acting(event); else actions.push(event) }

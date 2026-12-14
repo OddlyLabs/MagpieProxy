@@ -25,6 +25,10 @@ test("sidecar HTTP integration with isolated data, page and magpie directories",
   writeFileSync(join(magpie, "providers.json"), JSON.stringify({ providers: [{ id: "atlas", name: "Atlas", key: secret }] }))
   writeFileSync(join(magpie, "logins.json"), "[]")
   writeFileSync(join(data, "config.json"), JSON.stringify({ apiPort: port, managedProviders: [], autoAssignNew: false, claimEnabled: false, checkIntervalMin: 180, versionSource: "local", baseDir: join(root, "egress"), cronLock: join(root, "cron.lock") }))
+  writeFileSync(join(data, "nodes.json"), JSON.stringify({
+    subscriptions: [{ id: "synthetic", url: "https://synthetic.invalid/nodes", nodes: Array.from({ length: 1400 }, (_, i) => ({ name: `synthetic-${i}`, type: "socks5", server: `192.0.${Math.floor(i / 256)}.${i % 256}`, port: 1080, udp: true })) }],
+    pool: { nodes: [], addedAt: 0 },
+  }))
   const child = spawn(process.env.TEST_RUNTIME || process.execPath, [fileURLToPath(new URL("../server.mjs", import.meta.url))], {
     env: { ...process.env, ZCODE_EGRESS_PORT: String(port), ZCODE_EGRESS_DATA: join(root, "data"), ZCODE_EGRESS_MAGPIE_DIR: magpie, ZCODE_EGRESS_PAGE_DIR: join(root, "page") }, stdio: ["ignore", "pipe", "pipe"],
   })
@@ -49,6 +53,39 @@ test("sidecar HTTP integration with isolated data, page and magpie directories",
     assert.equal((await api("/api/config", { mirror: "x".repeat(1_048_580) })).status, 413)
     assert.equal((await api("/api/config", { claimHour: 0, claimEnabled: "false" })).status, 400)
     assert.equal(JSON.parse(readFileSync(join(data, "config.json"))).claimHour, undefined)
+  })
+  await t.test("snapshot validators avoid retransmitting unchanged node data", async () => {
+    const html = await (await fetch(base + "/")).text(), token = html.match(/name="egress-session" content="([a-f0-9]{64})"/)?.[1]
+    assert.ok(token)
+    const snapshotRequest = (etag) => fetch(base + "/api/snapshot", { headers: {
+      "Content-Type": "application/json", Origin: "null", "X-Egress-Token": token,
+      ...(etag ? { "If-None-Match": etag } : {}),
+    } })
+    const first = await snapshotRequest(), firstTag = first.headers.get("etag"), body = await first.text()
+    assert.equal(first.status, 200); assert.match(firstTag, /^W\/"\d+-\d+"$/)
+    assert.ok(body.length > 100_000); assert.equal(JSON.parse(body).snapshot.nodes.length, 1400)
+    assert.match(first.headers.get("access-control-expose-headers"), /ETag/i)
+
+    const unchanged = await snapshotRequest(firstTag)
+    assert.equal(unchanged.status, 304); assert.equal(await unchanged.text(), "")
+    assert.equal(unchanged.headers.get("etag"), firstTag)
+    assert.ok(Number(unchanged.headers.get("x-snapshot-updated")) > 0)
+    assert.ok(Number(unchanged.headers.get("x-snapshot-last-page-seen")) >= 0)
+    assert.equal(unchanged.headers.get("access-control-allow-origin"), "null")
+    assert.match(unchanged.headers.get("access-control-expose-headers"), /X-Snapshot-Updated/i)
+
+    const preflight = await fetch(base + "/api/snapshot", { method: "OPTIONS", headers: {
+      Origin: "null", "Access-Control-Request-Method": "GET",
+      "Access-Control-Request-Headers": "content-type, if-none-match, x-egress-token",
+    } })
+    assert.equal(preflight.status, 204); assert.match(preflight.headers.get("access-control-allow-headers"), /If-None-Match/i)
+
+    await api("/api/page-seen", { id: "snapshot-revision-change" })
+    const changed = await snapshotRequest(firstTag)
+    assert.equal(changed.status, 200)
+    const latest = await changed.json()
+    assert.notEqual(changed.headers.get("etag"), firstTag)
+    assert.equal(latest.snapshot.config.lastRequest, "snapshot-revision-change")
   })
   await t.test("settings accept zero, and heartbeats cannot lose their receipt", async () => {
     assert.equal((await api("/api/config", { id: "save-midnight", claimHour: 0, claimMinute: 0 })).status, 200)

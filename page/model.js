@@ -65,20 +65,22 @@ globalThis.EgressUI = (() => {
     const totalMs = typeof test.totalMs === "number" && Number.isFinite(test.totalMs) && test.totalMs >= 0 ? test.totalMs : null
     return { label: stale ? "历史结果" : label, detail: label, tone: stale ? "muted" : tone, stale, measured: true, latency: tlsMs === null ? "未测得" : `${tlsMs.toLocaleString()} ms`, tlsMs, totalMs }
   }
+  const nodeNameCollator = new Intl.Collator("zh-CN", { numeric: true })
+  const compareNodeNames = (a, b) => nodeNameCollator.compare(a.name, b.name)
   const sortNodes = (nodes, { order = "recommended", occupied = new Set(), spares = new Set(), now = Date.now() } = {}) => {
-    const rank = (node) => {
-      const state = nodeTestState(node, now)
-      if (state.measured && !state.stale && node.test.status === "reachable") return 0
-      if (state.measured && !state.stale && ["failed", "blocked"].includes(node.test.status)) return 4
-      return spares.has(node.name) ? 1 : !state.measured ? 2 : 3
-    }
-    const delay = (node) => { const state = nodeTestState(node, now); return state.tlsMs === null ? Infinity : state.tlsMs + (state.stale ? 1e9 : 0) }
-    return [...nodes].sort((a, b) => {
-      const name = () => a.name.localeCompare(b.name, "zh-CN", { numeric: true })
-      if (order === "name") return name()
-      if (order === "latency") return delay(a) - delay(b) || name()
-      return Number(occupied.has(a.name)) - Number(occupied.has(b.name)) || rank(a) - rank(b) || delay(a) - delay(b) || name()
+    if (order === "name") return [...nodes].sort(compareNodeNames)
+    const ranked = nodes.map((node) => {
+      const state = nodeTestState(node, now), status = node.test?.status
+      const rank = state.measured && !state.stale && status === "reachable" ? 0
+        : state.measured && !state.stale && ["failed", "blocked"].includes(status) ? 4
+          : spares.has(node.name) ? 1 : !state.measured ? 2 : 3
+      const latency = state.tlsMs === null ? Infinity : state.tlsMs + (state.stale ? 1e9 : 0)
+      return { node, rank, latency, occupied: Number(occupied.has(node.name)) }
     })
+    ranked.sort((a, b) => order === "latency"
+      ? a.latency - b.latency || compareNodeNames(a.node, b.node)
+      : a.occupied - b.occupied || a.rank - b.rank || a.latency - b.latency || compareNodeNames(a.node, b.node))
+    return ranked.map(({ node }) => node)
   }
   const snapshotKey = (snap) => {
     if (!snap) return ""

@@ -13,6 +13,14 @@ eq(inClaimWindow(cfg, Z(13, 17, 0)), false, "01:00BJ 窗口结束")
 eq(inClaimWindow(cfg, Z(13, 20, 0)), false, "04:00BJ 窗口外")
 eq(inClaimWindow(cfg, Z(12, 16, 30)), true, "Nov12 16:30Z=Nov13 00:30BJ 在 Nov12 的窗口内")
 eq(dayKeyBeijing(Z(12, 16, 30)), "2026-11-13", "dayKey 00:30BJ Nov13")
+test("领取窗口结束边界对每个分钟精确闭合", () => {
+  for (let hour = 0; hour < 24; hour++) for (let minute = 0; minute < 60; minute++) {
+    const start = Date.UTC(2026, 10, 13, hour - 8, minute), settings = { claimHour: hour, claimMinute: minute, claimWindowHours: 15 }
+    assert.equal(inClaimWindow(settings, start), true, `${hour}:${minute} start`)
+    assert.equal(inClaimWindow(settings, start + 15 * 3600_000 - 1), true, `${hour}:${minute} before end`)
+    assert.equal(inClaimWindow(settings, start + 15 * 3600_000), false, `${hour}:${minute} end`)
+  }
+})
 
 // claimMinute：窗口自 claimHour:claimMinute 起（与 nextWindowAt 口径一致）
 const cfg30 = { claimHour: 19, claimMinute: 30, claimWindowHours: 6 }

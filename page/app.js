@@ -763,7 +763,12 @@ function pickNodeDialog(target = {}) {
       const signature = JSON.stringify([nodes, [...occupied], [...spares], region, source, order, limit, onlyAvailable, query, Math.floor(Date.now() / 60_000)])
       if (!force && signature === lastDraw) return
       lastDraw = signature
-      visible = sortNodes(nodes, { order, occupied, spares }).filter((node) => (!region || regionOf(node.name) === region) && (!source || (source === "pool" ? node.src === "pool" : node.subscriptionId === source)) && (!onlyAvailable || !occupied.has(node.name)) && (!query || `${node.name} ${node.type || ""} ${node.server || ""} ${sources.get(node.subscriptionId) || ""}`.toLowerCase().includes(query)))
+      const matching = nodes.filter((node) =>
+        (!region || regionOf(node.name) === region) &&
+        (!source || (source === "pool" ? node.src === "pool" : node.subscriptionId === source)) &&
+        (!onlyAvailable || !occupied.has(node.name)) &&
+        (!query || `${node.name} ${node.type || ""} ${node.server || ""} ${sources.get(node.subscriptionId) || ""}`.toLowerCase().includes(query)))
+      visible = sortNodes(matching, { order, occupied, spares })
       const focused = list.contains(document.activeElement) ? document.activeElement?.dataset.node : null, scroll = list.scrollTop
       list.replaceChildren()
       if (!visible.length) list.append(el("div", "node-empty", "没有匹配的节点，试试调整筛选条件"))

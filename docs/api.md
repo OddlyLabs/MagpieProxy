@@ -104,6 +104,7 @@ curl --fail-with-body --max-time 3600 \
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/nodes` | 节点来源概览与详情，不含代理认证凭据。 |
+| GET | `/api/snapshot` | 工作台快照；支持 `If-None-Match` 和 `304`，`/api/status` 保持完整响应。 |
 | POST | `/api/nodes/probe` | `{ "names": ["节点名"], "id": "可选请求 ID" }`，每次 1–20 个节点。 |
 
 测试使用独立探测实例，共用任务互斥与回执，不修改账号绑定。节点的 `test` 为 `null` 或最近实际结果，包含 `checkedAt`、`source`、`target`、`ip`、`code`、`tlsMs`、`totalMs` 和 `status`。延迟单位为毫秒，缺失值为 `null`。

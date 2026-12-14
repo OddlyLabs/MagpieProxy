@@ -126,7 +126,7 @@ const noteRequestId = (patch, result) => {
 // Serialize snapshot writes: a slower, older projection cannot overwrite a newer one.
 // The latest snapshot stays in memory for /api/status; disk copies are refreshed only
 // when the content changes, or every 30 s so readers of the files still see it is alive.
-let feedChain = Promise.resolve(), memorySnapshot = null, writtenBody = "", writtenAt = 0, tickFeeding = false
+let feedChain = Promise.resolve(), memorySnapshot = null, writtenBody = "", revisionBody = "", snapshotRevision = 0, writtenAt = 0, tickFeeding = false
 function feedPage() {
   feedChain = feedChain.catch(() => {}).then(async () => {
     try {
@@ -171,6 +171,7 @@ function feedPage() {
       memorySnapshot = snapshot
       lastSnapshot = Date.now()
       const body = JSON.stringify({ ...snapshot, updated: 0, lastPageSeen: 0 })
+      if (body !== revisionBody) { revisionBody = body; snapshotRevision++ }
       if (body !== writtenBody || lastSnapshot - writtenAt >= 30_000) {
         writeSnapshot(snapshot)
         writtenBody = body; writtenAt = lastSnapshot
@@ -367,10 +368,14 @@ const server = createServer(async (req, res) => {
   try {
     if (req.method === "OPTIONS" && req.headers.origin === "null" && req.url?.startsWith("/api/")) {
       assertLocalRequest({ socket: req.socket, headers: { ...req.headers, origin: undefined } }, livePort)
-      res.writeHead(204, { "Access-Control-Allow-Origin": "null", "Access-Control-Allow-Methods": "GET, POST", "Access-Control-Allow-Headers": "Content-Type, X-Egress-Token", "Vary": "Origin" }); res.end(); return
+      res.writeHead(204, { "Access-Control-Allow-Origin": "null", "Access-Control-Allow-Methods": "GET, POST", "Access-Control-Allow-Headers": "Content-Type, X-Egress-Token, If-None-Match", "Vary": "Origin" }); res.end(); return
     }
     assertLocalRequest(req, livePort, { uiToken })
-    if (req.headers.origin === "null") { res.setHeader("Access-Control-Allow-Origin", "null"); res.setHeader("Vary", "Origin") }
+    if (req.headers.origin === "null") {
+      res.setHeader("Access-Control-Allow-Origin", "null")
+      res.setHeader("Access-Control-Expose-Headers", "ETag, X-Snapshot-Updated, X-Snapshot-Last-Page-Seen")
+      res.setHeader("Vary", "Origin")
+    }
     let url
     try { url = new URL(req.url, `http://127.0.0.1:${livePort}`) } catch { throw new HttpError(400, "无效的请求地址") }
     const path = url.pathname
@@ -379,6 +384,25 @@ const server = createServer(async (req, res) => {
       ok: true, service: SERVICE, gen: GEN, pid: process.pid, startedAt, port: livePort, dataDir: dataDir(), magpieDir: magpieDir(),
       snapshot: memorySnapshot ?? loadSnapshot(), lastCheckAt, lastClaimAt, running: !!tasks.active, task: tasks.active,
     })
+    if (req.method === "GET" && path === "/api/snapshot") {
+      const snapshot = memorySnapshot ?? loadSnapshot()
+      const etag = `W/"${startedAt}-${snapshotRevision}"`
+      const headers = {
+        ETag: etag,
+        "X-Snapshot-Updated": String(snapshot?.updated ?? 0),
+        "X-Snapshot-Last-Page-Seen": String(snapshot?.lastPageSeen ?? 0),
+      }
+      const validators = String(req.headers["if-none-match"] ?? "").split(",").map((value) => value.trim())
+      if (validators.includes("*") || validators.includes(etag) || validators.includes(etag.slice(2))) {
+        res.writeHead(304, { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...headers })
+        res.end()
+        return
+      }
+      return sendJson(res, 200, {
+        ok: true, service: SERVICE, gen: GEN, pid: process.pid, startedAt, port: livePort, dataDir: dataDir(), magpieDir: magpieDir(),
+        snapshot, lastCheckAt, lastClaimAt, running: !!tasks.active, task: tasks.active,
+      }, headers)
+    }
     if (path === "/api/ui-preferences" && ["GET", "POST"].includes(req.method)) {
       const file = join(dataDir(), "ui-preferences.json")
       let saved = {}
@@ -428,7 +452,7 @@ const server = createServer(async (req, res) => {
       setTimeout(() => process.exit(0), 150)
       return
     }
-    const known = routes.has(path) || ["/api/status", "/api/nodes", "/api/v1/providers", "/api/v1/binding", "/api/page-target", "/api/page-seen"].includes(path)
+    const known = routes.has(path) || ["/api/status", "/api/snapshot", "/api/nodes", "/api/v1/providers", "/api/v1/binding", "/api/page-target", "/api/page-seen"].includes(path)
     throw new HttpError(known ? 405 : 404, known ? "此接口不支持该请求方法" : "接口不存在")
   } catch (error) { sendJson(res, error.statusCode || 500, { ok: false, error: String(error.message) }) }
 })

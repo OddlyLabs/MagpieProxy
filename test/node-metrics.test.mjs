@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { recordNodeTests, nodeInsights, nodeFingerprint, loadNodeTests } from "../lib/node-metrics.mjs"
@@ -19,9 +19,13 @@ test("node measurements retain real durations, target, time and safe metadata", 
   recordNodeTests(proxies, [{ node: "A", ip: "198.51.100.1", tls: .123, total: .456, code: "401", password: "never-copy-me" }, { node: "B", code: "000" }], { source: "selection", checkedAt: 123456 })
   const saved = loadNodeTests()
   assert.equal(saved.A.tlsMs, 123); assert.equal(saved.A.totalMs, 456); assert.equal(saved.A.checkedAt, 123456)
+  assert.strictEqual(loadNodeTests(), saved)
   assert.equal(saved.A.status, "reachable"); assert.equal(saved.B.tlsMs, null); assert.equal(saved.B.status, "failed")
   const disk = readFileSync(join(root, "magpie-zcode-egress", "node-tests.json"), "utf8")
   assert.equal(/test-secret|test-user|never-copy-me/.test(disk), false)
+
+  writeFileSync(join(root, "magpie-zcode-egress", "node-tests.json"), JSON.stringify({ version: 1, nodes: { A: { status: "external" } } }))
+  assert.equal(loadNodeTests().A.status, "external")
 })
 test("changed node definitions invalidate previous measurements and failures replace old successes", (t) => {
   fixture(t)

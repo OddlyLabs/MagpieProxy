@@ -40,3 +40,17 @@ test("latency ordering puts current observations first and unmeasured nodes last
   assert.deepEqual(sortNodes(nodes, { order: "latency", now }).map((node) => node.name).slice(0, 2), ["current", "old-fast"])
   assert.equal(sortNodes(nodes, { now, spares: new Set(["unknown"]) })[0].name, "unknown")
 })
+test("node ranking preserves occupied, health, spare and numeric name order", () => {
+  const now = 10_000_000
+  const nodes = [
+    { name: "node-10" },
+    { name: "failed", test: { checkedAt: now, status: "failed", tlsMs: 80 } },
+    { name: "healthy-slow", test: { checkedAt: now, status: "reachable", tlsMs: 200 } },
+    { name: "occupied", test: { checkedAt: now, status: "reachable", tlsMs: 1 } },
+    { name: "node-2" },
+    { name: "healthy-fast", test: { checkedAt: now, status: "reachable", tlsMs: 50 } },
+  ]
+  const options = { now, occupied: new Set(["occupied"]), spares: new Set(["node-10"]) }
+  assert.deepEqual(sortNodes(nodes, options).map((node) => node.name), ["healthy-fast", "healthy-slow", "node-10", "node-2", "failed", "occupied"])
+  assert.deepEqual(sortNodes(nodes, { order: "name" }).map((node) => node.name), ["failed", "healthy-fast", "healthy-slow", "node-2", "node-10", "occupied"])
+})

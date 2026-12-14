@@ -191,6 +191,29 @@ test("候选池、节点选择器、统计对同名手动号池使用同一去�
   assert.equal(summary.pool.count, 1)
 })
 
+test("节点清单复用同一来源的指纹并隔离调用方修改", () => {
+  writeSources({ subscriptions: [{ id: "cached", url: A, nodes: [node("cached")] }], pool: { nodes: [], addedAt: 0 } })
+  const first = listNodeNames(cfg)
+  first[0].name = "caller mutation"
+  assert.equal(listNodeNames(cfg)[0].name, "cached")
+
+  importPool("socks5://198.51.100.5:1080#cached")
+  const refreshed = listNodeNames(cfg)
+  assert.equal(refreshed[0].src, "pool")
+  assert.notEqual(refreshed[0].fingerprint, first[0].fingerprint)
+})
+
+test("来源统计按节点来源版本缓存并在号池更新后重算", async () => {
+  writeSources({
+    subscriptions: [{ id: "cached", url: A, nodes: [node("shared"), node("sub-only")] }],
+    pool: { nodes: [node("shared", "192.0.2.3"), node("pool-only")], addedAt: 0 },
+  })
+  assert.equal((await sourcesSummary(cfg)).total, 3)
+  assert.equal((await sourcesSummary(cfg)).sub.count, 2)
+  importPool("socks5://198.51.100.8:1080#new-node")
+  assert.equal((await sourcesSummary(cfg)).total, 4)
+})
+
 test("拉取期间导入号池或其它订阅，不会被旧快照覆盖", async (t) => {
   let finish
   fetchWith(t, (url) => url === A ? new Promise((resolve) => { finish = resolve }) : response([node("b")]))
