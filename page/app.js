@@ -568,11 +568,11 @@ function sourcesSection(snapshot) {
 const STATUS_TEXT = { claimed: "领取成功", done: "已领过", captcha: "验证未通过", failed: "领取失败", skipped: "已跳过", inactive: "无活动投递", settled: "今日已完成" }
 function claimSection(snapshot) {
   const section = el("section"), { claims = {}, config = {}, records = [] } = snapshot
-  const settings = btn("button secondary small", "调整计划", () => settingsDialog(snapshot))
+  const settings = btn("button secondary small", "调整计划", () => settingsDialog(snapshot, "claims"))
   section.append(sectionHead("自动领取", "使用账号自己的独立出口，所有时间均为北京时间。", settings))
   const card = el("div", "claim-plan"), glyph = el("span", "claim-icon"); glyph.append(icon("clock", 25))
   const copy = el("div", "claim-plan-copy")
-  copy.append(el("h3", "", `每天 ${pad(config.claimHour ?? 19)}:${pad(config.claimMinute ?? 0)} 开始`), el("p", "", `持续 ${config.claimWindowHours ?? 6} 小时，每 ${config.claimIntervalMin ?? 10} 分钟检查一次`))
+  copy.append(el("h3", "", `每天 ${pad(config.claimHour ?? 21)}:${pad(config.claimMinute ?? 0)} 开始`), el("p", "", `持续 ${config.claimWindowHours ?? 6} 小时，每 ${config.claimIntervalMin ?? 10} 分钟检查一次`))
   const line = el("span", "claim-next", !config.claimEnabled ? "自动领取已暂停" : claims.inWindow ? "当前处于领取窗口" : `下次开始：${when(claims.nextWindowAt)}`)
   copy.append(line)
   const toggle = btn("switch", "", () => send("config", { claimEnabled: !config.claimEnabled }))

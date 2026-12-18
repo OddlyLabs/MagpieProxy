@@ -49,6 +49,8 @@ test("Page.navigate 一直不应答、页面会话一度无响应时仍能拿到
   assert.equal(ws.sent.find((m) => m.method === "Page.navigate").params.url, "https://example.test/")
   const injectAt = ws.sent.findIndex((m) => m.method === "Runtime.evaluate" && isInject(m))
   assert.ok(injectAt > methods.indexOf("Page.navigate"), "页面落位后才注入")
+  assert.match(ws.sent[injectAt].params.expression, /ensure\("div", "holder"\)/, "注入脚本自动确保验证码挂载容器存在")
+  assert.match(ws.sent[injectAt].params.expression, /ensure\("button", "btn"\)/, "注入脚本自动确保验证码按钮节点存在")
   assert.equal(ws.closed, true)
 })
 

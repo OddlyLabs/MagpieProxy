@@ -5,13 +5,13 @@ import { mkdirSync, appendFileSync, readFileSync, existsSync, unlinkSync, statSy
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { setTimeout as delay } from "node:timers/promises"
-import { loadConfig, saveConfig, loadSnapshot, writeSnapshot, loadRecords, clearRecords, dataDir, resolveBaseDir } from "./lib/store.mjs"
+import { loadConfig, loadRawConfig, migrateClaimSchedule, saveConfig, loadSnapshot, writeSnapshot, loadRecords, clearRecords, dataDir, resolveBaseDir } from "./lib/store.mjs"
 import { loadState, syncAll } from "./lib/egress.mjs"
 import { ensureBackend } from "./lib/mihomo.mjs"
 import { loadBindings, migrateBindings, bindingOf, exitPortsOf, isMultiExit, proxyUrlOf, MAX_EXITS, exitsLimit } from "./lib/bindings.mjs"
 import { listProviders, managedIds } from "./lib/providers.mjs"
 import { authAccounts, magpieDir } from "./lib/accounts.mjs"
-import { claimRound, inClaimWindow, nextWindowAt } from "./lib/claims.mjs"
+import { claimRound, inClaimWindow, nextWindowAt, shouldRunClaimTick } from "./lib/claims.mjs"
 import { importPool, clearPool, refreshSubscriptions, removeSubscription, saveSubUrl, sourcesSummary, listNodeNames } from "./lib/nodes.mjs"
 import { appVersion, fetchLatestVersion, noteRemoteVersion, remoteVersionInfo } from "./lib/version.mjs"
 import { PLUGIN_VERSION, GEN } from "./lib/gen.mjs"
@@ -115,7 +115,7 @@ async function takeSeat(server) {
 }
 
 let lastCheckAt = 0, lastCheckResult = null, lastClaimAt = 0, lastClaimResult = null, lastPageSeen = 0
-let lastSnapshot = 0, lastCheckTick = 0, lastClaimTick = 0, lastKernelTick = 0
+let lastSnapshot = 0, lastCheckTick = 0, lastClaimTick = 0, lastKernelTick = 0, lastVersionTick = 0
 const panelActive = () => Date.now() - lastPageSeen < 12 * 60_000
 const tasks = new TaskRunner(() => { void feedPage() })
 const noteRequestId = (patch, result) => {
@@ -472,9 +472,13 @@ const tick = async () => {
     lastKernelTick = now
     void ensureBackend(cfg, { log: slog }).catch((error) => slog(`内核看门狗：${String(error.message).slice(0, 160)}`))
   }
-  if (!tasks.active && cfg.claimEnabled && inClaimWindow(cfg) && now - lastClaimTick >= Math.max(2, Number(cfg.claimIntervalMin) || 10) * 60_000) {
+  if (!tasks.active && shouldRunClaimTick(cfg, lastClaimTick, now)) {
     lastClaimTick = now
     void executeAction("claims").catch((error) => slog(error.message))
+  }
+  if (now - lastVersionTick >= 6 * 3600_000) {
+    lastVersionTick = now
+    void versionRefresh()
   }
   // 上一次还没写完就不再排队，慢磁盘上不会越积越多。
   if (!tickFeeding && now - lastSnapshot >= (panelActive() ? 5000 : 60_000)) {
@@ -501,11 +505,19 @@ process.on("unhandledRejection", (error) => slog(`unhandledRejection: ${error?.s
 takeSeat(server).then(async () => {
   slog(`sidecar on http://127.0.0.1:${livePort}`)
   try {
+    const migrated = migrateClaimSchedule(loadRawConfig())
+    if (migrated.migrated) {
+      saveConfig({ ...loadConfig(), ...migrated.config })
+      slog("自动领取默认开窗时间已迁移为北京时间 21:00")
+    }
+  } catch (error) { slog("schedule migrate: " + String(error.message)) }
+  try {
     const release = acquireLock(join(dataDir(), "egress.lock"))
     try { const cfg = cfg0(); migrateBindings(cfg, { log: slog }); syncAll(cfg0(), { log: slog }) } finally { release() }
   }
   catch (error) { slog("startup sync: " + String(error.message)) }
   lastCheckTick = Date.now()
+  lastVersionTick = lastCheckTick
   lastClaimTick = 0
   await feedPage()
   void versionRefresh()
