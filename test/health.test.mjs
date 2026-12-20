@@ -77,3 +77,17 @@ test("health checks retain real node timings without changing the public status 
   assert.equal(loadNodeTests().B.source, "health")
   assert.equal(loadState(cfg).last_check.ports[17901].zcode, "401")
 })
+
+test("failed rebuild during failover preserves previous assignments and spares on disk", async (t) => {
+  const { cfg, ctx } = fixture(t)
+  await check(cfg, ctx, { force: true, io: {
+    ensureApi: async () => true,
+    probe: async () => [null, "198.51.100.20", "203.0.113.30", "203.0.113.40"],
+    probeZcode: async () => ["000", "401", "401", "401"],
+    rebuild: async () => { throw new Error("reload refused") },
+  } })
+  const state = loadState(cfg)
+  assert.equal(state.assignments[17901].node, "A")
+  assert.deepEqual(state.spares.map((s) => s.node), ["C", "D"])
+  assert.match(state.last_check.error, /reload refused/)
+})

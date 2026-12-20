@@ -146,3 +146,44 @@ test("claimRound 支持关闭验证码直领、区分已持有计划与无投递
   assert.match(res.records.find((r) => r.email === "expired@example.com").reason, /401/)
   assert.match(res.records.find((r) => r.email === "busy@example.com").reason, /本批次已领完/)
 })
+
+test("claimRound 并发请求网络但串行化验证码浏览器并保持记录顺序稳定", async () => {
+  let activeAttestation = 0, maxAttestation = 0
+  let activeBalance = 0, maxBalance = 0
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms))
+  const res = await claimRound({
+    cfg: { versionSource: "local" },
+    deps: {
+      concurrency: 3,
+      now: () => Date.UTC(2026, 11, 18, 13, 0, 0),
+      ensureFreshRemoteVersion: async () => "4.2.1",
+      appVersion: () => "4.2.1",
+      buildRoster: () => ["a", "b", "c"].map((id, i) => ({ email: `${id}@example.com`, jwt: "t", device: `d${i}`, proxy: `socks5://127.0.0.1:${17901 + i}`, port: 17901 + i, subject: `s${i}` })),
+      loadDaily: () => ({}),
+      saveDaily: () => {},
+      loadRecords: () => [],
+      addRecords: (r) => r,
+      reportActivation: async () => [],
+      balance: async () => {
+        activeBalance++; maxBalance = Math.max(maxBalance, activeBalance)
+        await pause(25)
+        activeBalance--
+        return { http: 200, code: 0, data: { server_time: 1000, plans: [] } }
+      },
+      touch: async () => ({ http: 200, code: 0, data: { deliveries: [{ campaign_id: "c1", popup: { buttons: [{ action: { type: "claim_zcode_plan", args: { plan_id: "plan-1" } } }] } }] } }),
+      captchaConfig: async () => ({ enabled: true, region: "cn", prefix: "p", sceneId: "s" }),
+      attestation: async () => {
+        activeAttestation++; maxAttestation = Math.max(maxAttestation, activeAttestation)
+        await pause(20)
+        activeAttestation--
+        return { param: "ok" }
+      },
+      claim: async () => ({ http: 200, code: 0, data: { plan: { plan_id: "plan-1" } } }),
+      reportMarketingAction: async () => ({ ok: true, code: 0, msg: "" }),
+    },
+  })
+  assert.equal(res.claimed, 3)
+  assert.ok(maxBalance >= 2, `期望 balance 并发执行，实际最大并发=${maxBalance}`)
+  assert.equal(maxAttestation, 1, "验证码浏览器必须串行化")
+  assert.deepEqual(res.records.map((r) => r.email), ["a@example.com", "b@example.com", "c@example.com"])
+})

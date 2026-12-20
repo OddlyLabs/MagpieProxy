@@ -41,8 +41,20 @@ globalThis.EgressUI = (() => {
   }
   const totals = (snapshot) => {
     const providers = (snapshot?.providers ?? []).filter((p) => p.managed)
-    const accounts = providers.flatMap((p) => p.accounts)
-    return { providers, accounts, total: accounts.length, healthy: accounts.filter((a) => accountState(a).key === "healthy").length, attention: accounts.filter(needsAttention).length, pending: accounts.filter((a) => !a.port).length }
+    const accounts = []
+    const states = new Map()
+    let healthy = 0, attention = 0, pending = 0
+    for (const p of providers) {
+      for (const a of p.accounts) {
+        accounts.push(a)
+        const st = accountState(a)
+        states.set(a, st)
+        if (st.key === "healthy") healthy++
+        if (st.tone === "warn" || st.tone === "bad") attention++
+        if (!a.port) pending++
+      }
+    }
+    return { providers, accounts, states, total: accounts.length, healthy, attention, pending }
   }
   // 本机应用该用的代理地址：多出口账号是分流入口，其余是出口端口本身。
   const proxyAddress = (account) => {
@@ -88,8 +100,7 @@ globalThis.EgressUI = (() => {
     const { lastRequest, lastRequestResult, requestResults, ...settings } = config
     return JSON.stringify({ ...data, config: settings })
   }
-  const navigationModel = (snapshot, view) => {
-    const stats = totals(snapshot)
+  const navigationModel = (snapshot, view, stats = totals(snapshot)) => {
     const items = [
       { id: "egress", title: "全部账号", icon: "logo", count: stats.total, group: "工作台" },
       { id: "sources", title: "节点来源", icon: "cloud", count: snapshot.sources?.total || 0, group: "工作台" },

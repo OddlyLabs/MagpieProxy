@@ -48,7 +48,11 @@ async function main() {
     const status = await current()
     if (status) {
       const response = await fetch(`http://127.0.0.1:${status.port}/api/shutdown`, { method: "POST", headers: { "X-Zcode-Egress": "1" }, signal: AbortSignal.timeout(3000) })
-      if (!response.ok) throw new Error("后台仍有任务在执行，请等任务结束后再升级")
+      if (!response.ok) {
+        let message = ""
+        try { message = (await response.json())?.error || "" } catch {}
+        throw new Error(message || (response.status === 409 ? "后台仍有任务在执行，请等任务结束后再升级" : `停止后台失败（HTTP ${response.status}）`))
+      }
       for (let n = 0; n < 40 && await current(); n++) await delay(100)
       if (await current()) throw new Error("后台尚未退出，请稍后再试")
     }
@@ -59,7 +63,7 @@ async function main() {
       dependencies: read(join(magpieDir(), "plugins", "package.json"), {})?.dependencies,
       root, magpieDir: magpieDir(), name: read(join(root, "package.json"), {})?.name,
     })
-    const required = ["package.json", "index.mjs", "server.mjs", "page/entry.html", "page/entry.js", "page/index.html", "page/app.js", "page/service-bridge.js", "page/style.css", "page/icons.js", "page/model.js", "vendor/yaml/dist/index.js", "vendor/fflate/index.mjs"]
+    const required = ["package.json", "index.mjs", "server.mjs", "page/entry.html", "page/entry.js", "page/index.html", "page/app.js", "page/navigation.js", "page/service-bridge.js", "page/style.css", "page/icons.js", "page/model.js", "vendor/yaml/dist/index.js", "vendor/fflate/index.mjs"]
     const missing = required.filter((file) => !existsSync(join(root, file)))
     const status = await current(), cfg = loadConfig()
     const result = { version: PLUGIN_VERSION, platform: `${process.platform}/${process.arch}`, runtime: process.versions.bun ? `Bun ${process.versions.bun}` : `Node ${process.versions.node}`, pluginDir: root, magpieDir: magpieDir(), dataDir: dataDir(), registered: !!entry, enabled: !!entry && !entry.off, missingFiles: missing, service: status ? status.gen === GEN ? "ready" : "update-pending" : "stopped", port: status?.port || null, coreInstalled: existsSync(binPath(resolveBaseDir(cfg))), browserReady: !!chromePath() && displayReady() }

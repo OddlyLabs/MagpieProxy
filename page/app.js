@@ -39,7 +39,9 @@ const narrowProviders = matchMedia("(max-width: 1100px)")
 let providerMenuOpen = false
 if (!["egress", "sources", "claims"].includes(view.tab)) view.tab = "egress"
 if (!["comfortable", "compact", "grid"].includes(view.density)) view.density = "comfortable"
-let renderedKey = "", renderedAt = 0, closeDialog = null, dialogOnSnapshot = null, pollTimer = 0, readInFlight = false, hbAt = 0, heartbeatId = null
+let renderedKey = "", renderedSnapshotKey = "", renderedAt = 0, lastRenderedSnapshot = null, lastRenderedViewKey = "", closeDialog = null, dialogOnSnapshot = null, pollTimer = 0, readInFlight = false, readAbort = null, hbAt = 0, heartbeatId = null
+let egressShell = null
+const isVisible = () => document.visibilityState !== "hidden" && window.magpie?.visible !== false
 const openedAt = Date.now()
 let lastReadError = ""
 let pending = null, pendingTimer = 0, toastTimer = 0
@@ -241,7 +243,9 @@ function renderProviderSidebar(stats) {
   const toggle = $("provider-nav-toggle")
   toggle.hidden = !active; toggle.setAttribute("aria-expanded", String(expanded))
   toggle.setAttribute("aria-label", expanded ? "收起供应商导航" : "展开供应商导航")
-  const signature = JSON.stringify([view.provider, stats.providers.map((p) => [p.id, p.name, p.accounts.length, p.accounts.filter(needsAttention).length])])
+  const stateOf = (a) => stats.states?.get(a) || accountState(a)
+  const attentionCount = (list) => { let n = 0; for (const a of list) { const t = stateOf(a).tone; if (t === "warn" || t === "bad") n++ } return n }
+  const signature = JSON.stringify([view.provider, stats.providers.map((p) => [p.id, p.name, p.accounts.length, attentionCount(p.accounts)])])
   if (sidebar.dataset.key === signature) return
   sidebar.dataset.key = signature
   const head = el("div", "provider-sidebar-head")
@@ -252,7 +256,7 @@ function renderProviderSidebar(stats) {
     button.append(icon(p.id ? p.kind === "keys" ? "key" : "users" : "providers"), el("span", "provider-link-name", p.name), count)
     button.setAttribute("aria-pressed", view.provider === p.id); button.setAttribute("aria-label", `切换到 ${p.name}`)
     button.title = `${p.name} · ${p.accounts.length} 个账号`; button.dataset.provider = p.id
-    const attention = p.accounts.filter(needsAttention).length
+    const attention = p.id ? attentionCount(p.accounts) : 0
     if (attention && p.id) { count.classList.add("has-issues"); count.title = `${attention} 个账号需关注` }
     links.append(button)
   }
@@ -260,10 +264,11 @@ function renderProviderSidebar(stats) {
   sidebar.replaceChildren(head, links)
   if (focused !== undefined) [...links.children].find((button) => button.dataset.provider === focused)?.focus({ preventScroll: true })
 }
-function render(snapshot, force = false) {
+function render(snapshot, force = false, { unchanged = false } = {}) {
   if (!snapshot) {
     // Without data there are no suppliers to list. Below 1100px the list is a
     // floating card, so an empty one would cover the tabs.
+    egressShell = null; lastRenderedSnapshot = null; lastRenderedViewKey = ""
     $("provider-sidebar").hidden = true; $("provider-nav-toggle").hidden = true
     document.querySelector(".workspace-body").classList.remove("with-sidebar")
     // Nothing can be checked or assigned yet, and there is no health to summarise.
@@ -272,11 +277,15 @@ function render(snapshot, force = false) {
     $("root").replaceChildren(emptyState("inbox", "正在连接后台服务", "后台服务还没有响应，页面会自动重试，连上后自动显示数据。", []))
     syncBusy(); tick(); return
   }
+  const viewKey = JSON.stringify(view)
+  if (!force && unchanged && snapshot === lastRenderedSnapshot && viewKey === lastRenderedViewKey) {
+    syncBusy(); tick(); return
+  }
   const stats = totals(snapshot)
   nodeIndex = new Map((snapshot.nodes || []).map((node) => [node.name, node]))
   if (view.tab === "claims" && !stats.providers.some((p) => p.id === "zcode")) view.tab = "egress"
   if (view.provider && !stats.providers.some((p) => p.id === view.provider)) view.provider = ""
-  globalThis.EgressNavigation?.update(navigationModel(snapshot, view))
+  globalThis.EgressNavigation?.update(navigationModel(snapshot, view, stats))
   document.body.dataset.density = view.density
   $("preview-banner").hidden = !window.__EGRESS_PREVIEW__
   const focusedProvider = stats.providers.find((p) => p.id === view.provider)
@@ -299,19 +308,28 @@ function render(snapshot, force = false) {
   document.querySelectorAll("[data-tab]").forEach((tab) => { const active = tab.dataset.tab === view.tab; tab.setAttribute("aria-selected", active); tab.tabIndex = active ? 0 : -1 })
   $("root").setAttribute("aria-labelledby", "tab-" + view.tab)
   renderOverview(snapshot, stats)
-  const key = snapshotKey(snapshot) + JSON.stringify(view)
+  const nextViewKey = JSON.stringify(view)
+  const snapKey = unchanged && snapshot === lastRenderedSnapshot && renderedSnapshotKey ? renderedSnapshotKey : snapshotKey(snapshot)
+  renderedSnapshotKey = snapKey
+  const key = snapKey + nextViewKey
   if (force || key !== renderedKey) {
-    const focused = document.activeElement, focusKey = focused?.dataset?.focusKey, selection = focused?.selectionStart, selectionEnd = focused?.selectionEnd
     const oldY = window.scrollY
-    const content = view.tab === "sources" ? sourcesSection(snapshot) : view.tab === "claims" ? claimSection(snapshot) : egressSection(snapshot)
-    $("root").replaceChildren(content)
-    if (focusKey) {
-      const target = [...$("root").querySelectorAll("[data-focus-key]")].find((n) => n.dataset.focusKey === focusKey)
-      if (target) { target.focus({ preventScroll: true }); if (typeof selection === "number" && target.setSelectionRange) target.setSelectionRange(selection, selectionEnd) }
+    if (view.tab === "egress" && stats.total && egressShell && $("root").firstElementChild === egressShell.section) {
+      updateEgressShell(snapshot, stats)
+    } else {
+      const focused = document.activeElement, focusKey = focused?.dataset?.focusKey, selection = focused?.selectionStart, selectionEnd = focused?.selectionEnd
+      egressShell = null
+      const content = view.tab === "sources" ? sourcesSection(snapshot) : view.tab === "claims" ? claimSection(snapshot) : egressSection(snapshot, stats)
+      $("root").replaceChildren(content)
+      if (focusKey) {
+        const target = [...$("root").querySelectorAll("[data-focus-key]")].find((n) => n.dataset.focusKey === focusKey)
+        if (target) { target.focus({ preventScroll: true }); if (typeof selection === "number" && target.setSelectionRange) target.setSelectionRange(selection, selectionEnd) }
+      }
     }
     if (!closeDialog && window.scrollY !== oldY) window.scrollTo({ top: oldY, behavior: "instant" })
     renderedKey = key; renderedAt = Date.now()
   }
+  lastRenderedSnapshot = snapshot; lastRenderedViewKey = nextViewKey
   renderNotice(snapshot, stats); dialogOnSnapshot?.(snapshot); syncBusy(); tick()
 }
 // One verdict and one cell per account. A cell's shape carries its state, so the
@@ -320,7 +338,7 @@ function render(snapshot, force = false) {
 function renderOverview(snapshot, stats) {
   const overview = $("overview"), sources = snapshot.sources || {}, spares = snapshot.egress?.spares || []
   if (!stats.total) { overview.replaceChildren(); delete overview.dataset.key; return }
-  const cellOf = (account) => { const state = accountState(account); return state.key === "pending" ? "pending" : state.tone }
+  const cellOf = (account) => { const state = stats.states?.get(account) || accountState(account); return state.key === "pending" ? "pending" : state.tone }
   const groups = stats.providers.map((provider) => [provider.name, provider.accounts.map(cellOf)])
   const measured = (snapshot.nodes || []).filter((node) => nodeTestState(node).measured).length
   const target = snapshot.config?.sparesCount ?? 8, faulty = Math.max(0, stats.attention - stats.pending)
@@ -368,46 +386,22 @@ function renderNotice(snapshot, stats) {
   if (action) notice.append(action)
 }
 
-function egressSection(snapshot) {
-  const stats = totals(snapshot), section = el("section", "egress-section")
-  if (!stats.total || !snapshot.sources?.total && !snapshot.egress?.hasState) {
-    section.append(onboarding(snapshot, stats))
-    if (!stats.total) return section
-  }
-  const controls = el("div", "account-controls"), toolbar = el("div", "account-toolbar"), searchWrap = el("div", "search-input")
-  const search = el("input"); search.type = "search"; search.placeholder = "搜索账号、节点或 IP…"; search.value = view.query
-  search.dataset.focusKey = "account-search"; search.setAttribute("aria-label", "搜索账号、节点或 IP"); search.autocomplete = "off"
-  search.oninput = () => { view.query = search.value; view.limits = {}; render(getSnapshot(), true) }
-  searchWrap.append(icon("search"), search)
-  const select = el("select")
-  select.setAttribute("aria-label", "筛选供应商"); select.dataset.focusKey = "provider-filter"
-  for (const [id, name] of [["", "全部供应商"], ...stats.providers.map((p) => [p.id, p.name])]) { const option = el("option", "", name); option.value = id; select.append(option) }
-  select.value = view.provider
-  select.onchange = () => selectProvider(select.value)
-  const density = el("div", "display-density segments")
-  density.setAttribute("role", "group"); density.setAttribute("aria-label", "账号显示方式")
-  for (const [key, name, glyph] of [["comfortable", "标准", "comfortable"], ["compact", "紧凑", "compact"], ["grid", "多列", "columns"]]) {
-    const button = btn("segment", "", () => { view.density = key; savePreference("density", key); render(getSnapshot(), true) })
-    button.append(icon(glyph, 15), el("span", "", name)); button.setAttribute("aria-label", name + "视图"); button.setAttribute("aria-pressed", view.density === key)
-    button.title = { comfortable: "详细列表，显示账号副标题与节点探测摘要", compact: "紧凑列表，收起次要信息并减少行距", grid: "多列账号卡片，同屏显示更多账号，保留换绑与复制操作" }[key]; button.dataset.focusKey = "density-" + key
-    density.append(button)
-  }
-  toolbar.append(searchWrap, select, density)
-  controls.append(toolbar); section.append(controls)
-  const filterRow = el("div", "filter-row"), filters = el("div", "filter-tabs")
-  filters.setAttribute("role", "group"); filters.setAttribute("aria-label", "按账号状态筛选")
+function renderEgressBody(shell, snapshot, stats) {
   const scope = view.provider ? totals({ providers: stats.providers.filter((p) => p.id === view.provider) }) : stats
-  for (const [key, label, count] of [["all", "全部", scope.total], ["attention", "需关注", scope.attention], ["pending", "待分配", scope.pending], ["healthy", "正常", scope.healthy]]) {
-    const button = btn("filter-button", label, () => { view.filter = key; view.limits = {}; render(getSnapshot(), true) })
-    button.append(el("span", "", count)); button.setAttribute("aria-pressed", view.filter === key); button.dataset.focusKey = "filter-" + key
-    filters.append(button)
+  const counts = { all: scope.total, attention: scope.attention, pending: scope.pending, healthy: scope.healthy }
+  for (const [key, button] of shell.filterButtons) {
+    button.setAttribute("aria-pressed", view.filter === key)
+    button.lastElementChild.textContent = counts[key]
   }
   const matches = stats.providers.filter((p) => !view.provider || p.id === view.provider).map((p) => ({ ...p, rows: p.accounts.filter((a) => matchesAccount(a, p, view.query, view.filter)) }))
   const count = matches.reduce((n, p) => n + p.rows.length, 0)
-  const matchCount = el("span", "result-count", `显示 ${count} / ${scope.total} 个账号`)
-  matchCount.setAttribute("role", "status")
-  filterRow.append(filters, matchCount); controls.append(filterRow)
-  if (!count && stats.total) section.append(emptyState("search", "没有匹配的账号", "试试其它关键词，或清除筛选查看全部账号。", [btn("button secondary", "清除筛选", () => { view.query = view.provider = ""; view.filter = "all"; render(getSnapshot(), true) })]))
+  shell.matchCount.textContent = `显示 ${count} / ${scope.total} 个账号`
+  const frag = document.createDocumentFragment()
+  if (!count && stats.total) frag.append(emptyState("search", "没有匹配的账号", "试试其它关键词，或清除筛选查看全部账号。", [btn("button secondary", "清除筛选", () => {
+    view.query = view.provider = ""; view.filter = "all"; view.limits = {}
+    if (shell.search) shell.search.value = ""
+    render(getSnapshot(), true)
+  })]))
   for (const provider of matches) {
     if (!provider.rows.length) continue
     const group = el("div", "provider-group"), head = el("div", "provider-head"), mark = el("span", "provider-mark")
@@ -428,20 +422,101 @@ function egressSection(snapshot) {
       table.append(tableHead)
     }
     const limit = Math.max(view.limits[provider.id] || 0, pageSize)
-    for (const account of provider.rows.slice(0, limit)) table.append(accountRow(account, provider, { card: cards }))
+    for (const account of provider.rows.slice(0, limit)) table.append(accountRow(account, provider, { card: cards, state: stats.states?.get(account) }))
     group.append(table)
     if (provider.rows.length > limit) {
-      const more = btn("load-more", `再显示 ${Math.min(pageSize, provider.rows.length - limit)} 个账号（共 ${provider.rows.length} 个）`, () => { view.limits[provider.id] = limit + pageSize; render(getSnapshot(), true) })
+      const more = btn("load-more", `再显示 ${Math.min(pageSize, provider.rows.length - limit)} 个账号（共 ${provider.rows.length} 个）`, () => { view.limits[provider.id] = limit + pageSize; updateEgressShell(getSnapshot(), totals(getSnapshot())) })
       more.dataset.focusKey = "more-" + provider.id; group.append(more)
     }
-    section.append(group)
+    frag.append(group)
   }
-  section.append(sparesSection(snapshot))
+  frag.append(sparesSection(snapshot))
+  const focused = shell.bodySlot.contains(document.activeElement) ? document.activeElement?.dataset?.focusKey : null
+  shell.bodySlot.replaceChildren(frag)
+  if (focused) [...shell.bodySlot.querySelectorAll("[data-focus-key]")].find((n) => n.dataset.focusKey === focused)?.focus({ preventScroll: true })
+  syncBusy()
+}
+function updateEgressShell(snapshot, stats) {
+  const shell = egressShell
+  if (!shell) return
+  const needOnboard = !snapshot.sources?.total && !snapshot.egress?.hasState
+  if (needOnboard) shell.onboardSlot.replaceChildren(onboarding(snapshot, stats))
+  else if (shell.onboardSlot.childNodes.length) shell.onboardSlot.replaceChildren()
+  if (document.activeElement !== shell.search && shell.search.value !== view.query) shell.search.value = view.query
+  const providerSig = JSON.stringify(stats.providers.map((p) => [p.id, p.name]))
+  if (shell.selectSig !== providerSig) {
+    shell.selectSig = providerSig
+    shell.select.replaceChildren()
+    for (const [id, name] of [["", "全部供应商"], ...stats.providers.map((p) => [p.id, p.name])]) { const option = el("option", "", name); option.value = id; shell.select.append(option) }
+  }
+  if (shell.select.value !== view.provider) shell.select.value = view.provider
+  for (const [key, button] of shell.densityButtons) button.setAttribute("aria-pressed", view.density === key)
+  renderEgressBody(shell, snapshot, stats)
+}
+function egressSection(snapshot, stats = totals(snapshot)) {
+  const section = el("section", "egress-section")
+  if (!stats.total) {
+    section.append(onboarding(snapshot, stats))
+    return section
+  }
+  const onboardSlot = el("div")
+  const controls = el("div", "account-controls"), toolbar = el("div", "account-toolbar"), searchWrap = el("div", "search-input")
+  const search = el("input"); search.type = "search"; search.placeholder = "搜索账号、节点或 IP…"; search.value = view.query
+  search.dataset.focusKey = "account-search"; search.setAttribute("aria-label", "搜索账号、节点或 IP"); search.autocomplete = "off"
+  let composing = false
+  const applyQuery = () => {
+    view.query = search.value; view.limits = {}
+    const latest = getSnapshot()
+    if (latest && egressShell) {
+      renderEgressBody(egressShell, latest, totals(latest))
+      lastRenderedViewKey = JSON.stringify(view)
+      renderedKey = renderedSnapshotKey + lastRenderedViewKey
+    }
+  }
+  search.addEventListener("compositionstart", () => { composing = true })
+  search.addEventListener("compositionend", () => { composing = false; applyQuery() })
+  search.oninput = () => { if (!composing) applyQuery() }
+  searchWrap.append(icon("search"), search)
+  const select = el("select")
+  select.setAttribute("aria-label", "筛选供应商"); select.dataset.focusKey = "provider-filter"
+  select.onchange = () => selectProvider(select.value)
+  const density = el("div", "display-density segments"), densityButtons = new Map()
+  density.setAttribute("role", "group"); density.setAttribute("aria-label", "账号显示方式")
+  for (const [key, name, glyph] of [["comfortable", "标准", "comfortable"], ["compact", "紧凑", "compact"], ["grid", "多列", "columns"]]) {
+    const button = btn("segment", "", () => { view.density = key; savePreference("density", key); render(getSnapshot(), true) })
+    button.append(icon(glyph, 15), el("span", "", name)); button.setAttribute("aria-label", name + "视图"); button.setAttribute("aria-pressed", view.density === key)
+    button.title = { comfortable: "详细列表，显示账号副标题与节点探测摘要", compact: "紧凑列表，收起次要信息并减少行距", grid: "多列账号卡片，同屏显示更多账号，保留换绑与复制操作" }[key]; button.dataset.focusKey = "density-" + key
+    densityButtons.set(key, button); density.append(button)
+  }
+  toolbar.append(searchWrap, select, density)
+  controls.append(toolbar)
+  const filterRow = el("div", "filter-row"), filters = el("div", "filter-tabs"), filterButtons = new Map()
+  filters.setAttribute("role", "group"); filters.setAttribute("aria-label", "按账号状态筛选")
+  for (const [key, label] of [["all", "全部"], ["attention", "需关注"], ["pending", "待分配"], ["healthy", "正常"]]) {
+    const button = btn("filter-button", label, () => {
+      view.filter = key; view.limits = {}
+      const latest = getSnapshot()
+      if (latest && egressShell) {
+        renderEgressBody(egressShell, latest, totals(latest))
+        lastRenderedViewKey = JSON.stringify(view)
+        renderedKey = renderedSnapshotKey + lastRenderedViewKey
+      }
+    })
+    button.append(el("span", "", 0)); button.setAttribute("aria-pressed", view.filter === key); button.dataset.focusKey = "filter-" + key
+    filterButtons.set(key, button); filters.append(button)
+  }
+  const matchCount = el("span", "result-count", "")
+  matchCount.setAttribute("role", "status")
+  filterRow.append(filters, matchCount); controls.append(filterRow)
+  const bodySlot = el("div")
+  section.append(onboardSlot, controls, bodySlot)
+  egressShell = { section, onboardSlot, search, select, selectSig: "", densityButtons, filterButtons, matchCount, bodySlot }
+  updateEgressShell(snapshot, stats)
   return section
 }
 const KIND_TEXT = { login: "登录账号", keys: "API Key", mixed: "账号 + Key" }
-function accountRow(account, provider, { card = false } = {}) {
-  const state = accountState(account), row = el("div", "account-row " + state.tone + (card ? " account-card" : ""))
+function accountRow(account, provider, { card = false, state = accountState(account) } = {}) {
+  const row = el("div", "account-row " + state.tone + (card ? " account-card" : ""))
   row.setAttribute("role", card ? "listitem" : "row")
   const identity = el("div", "account-identity"), avatar = el("span", "account-avatar")
   avatar.append(icon(provider.kind === "keys" ? "key" : "user", 16))
@@ -660,10 +735,10 @@ function importPoolDialog() {
   })
 }
 function pickNodeDialog(target = {}) {
-  let snapshot = getSnapshot() || {}, nodes = snapshot.nodes || []
+  let snapshot = getSnapshot() || {}, nodes = snapshot.nodes || [], snapshotSeq = 0
   if (!nodes.length) { toast("暂无候选节点，请先导入订阅或号池", "warn"); return }
   let region = "", source = "", order = "recommended", limit = 50, onlyAvailable = !!target.account
-  let selected = nodes.some((node) => node.name === target.current) ? target.current : "", visible = [], lastDraw = ""
+  let selected = nodes.some((node) => node.name === target.current) ? target.current : "", visible = [], lastDraw = "", lastInspectKey = ""
   const binding = !!target.account
   openDialog((editor, close) => {
     editor.append(dialogHead(binding ? "swap" : "server", binding ? "选择连接节点" : "候选节点", close))
@@ -715,9 +790,13 @@ function pickNodeDialog(target = {}) {
       }
       return { occupied, spares }
     }
-    function inspect() {
-      const node = nodes.find((item) => item.name === selected), { occupied, spares } = availability()
+    function inspect(avail = availability(), forceInspect = false) {
+      const node = nodes.find((item) => item.name === selected), { occupied, spares } = avail
       for (const row of list.querySelectorAll(".node-option")) row.setAttribute("aria-pressed", String(row.dataset.node === selected))
+      const owner = node ? occupied.get(node.name) : null, isCurrent = !!node && node.name === target.current
+      const inspectKey = JSON.stringify([selected, node?.fingerprint || "", node?.test?.checkedAt || 0, node?.test?.status || "", node?.test?.tlsMs ?? null, node?.test?.totalMs ?? null, node?.test?.ip || "", node?.test?.code || "", owner?.port || "", owner?.account || "", isCurrent, !!node && spares.has(node.name)])
+      if (!forceInspect && inspectKey === lastInspectKey) return
+      lastInspectKey = inspectKey
       const testingFocused = document.activeElement?.classList.contains("node-test-button")
       inspector.replaceChildren()
       const back = btn("button quiet small inspector-back", "返回节点列表", () => { workspace.dataset.mobilePanel = "list"; [...list.querySelectorAll(".node-option")].find((row) => row.dataset.node === selected)?.focus({ preventScroll: true }) })
@@ -726,7 +805,7 @@ function pickNodeDialog(target = {}) {
         inspector.append(icon("eye", 24), el("h3", "", "选择一个节点"), el("p", "hint", "点击列表查看延迟、来源、出口 IP 和占用情况。"))
         confirm.dataset.unavailable = "true"; choice.textContent = binding ? "先查看详情，再确认切换" : "未测试的节点不会显示为可达"; syncBusy(); return
       }
-      const state = nodeTestState(node), test = node.test, owner = occupied.get(node.name), isCurrent = node.name === target.current
+      const state = nodeTestState(node), test = node.test
       const heading = el("div", "node-inspector-head"), name = el("h3", "", node.name)
       const badge = el("span", "status-badge " + state.tone, state.label)
       heading.append(name, badge); inspector.append(heading)
@@ -759,8 +838,8 @@ function pickNodeDialog(target = {}) {
       if (matchMedia("(max-width: 700px)").matches) { workspace.dataset.mobilePanel = "detail"; inspector.scrollTop = 0; inspector.querySelector(".inspector-back")?.focus({ preventScroll: true }) }
     }
     function draw(force = false) {
-      const { occupied, spares } = availability(), query = search.value.trim().toLowerCase(), sources = sourceNames()
-      const signature = JSON.stringify([nodes, [...occupied], [...spares], region, source, order, limit, onlyAvailable, query, Math.floor(Date.now() / 60_000)])
+      const avail = availability(), { occupied, spares } = avail, query = search.value.trim().toLowerCase(), sources = sourceNames()
+      const signature = JSON.stringify([snapshotSeq, region, source, order, limit, onlyAvailable, query, Math.floor(Date.now() / 60_000)])
       if (!force && signature === lastDraw) return
       lastDraw = signature
       const matching = nodes.filter((node) =>
@@ -791,10 +870,13 @@ function pickNodeDialog(target = {}) {
       batch.lastElementChild.textContent = visible.length > 20 ? "测试前 20 个节点" : `测试 ${visible.length} 个节点`
       list.scrollTop = scroll
       if (focused) [...list.querySelectorAll(".node-option")].find((row) => row.dataset.node === focused)?.focus({ preventScroll: true })
-      inspect()
+      inspect(avail)
     }
     const filterChanged = () => { limit = 50; workspace.dataset.mobilePanel = "list"; draw(); list.scrollTop = 0 }
-    search.oninput = filterChanged
+    let pickerComposing = false
+    search.addEventListener("compositionstart", () => { pickerComposing = true })
+    search.addEventListener("compositionend", () => { pickerComposing = false; filterChanged() })
+    search.oninput = () => { if (!pickerComposing) filterChanged() }
     available.onchange = () => { onlyAvailable = available.checked; filterChanged() }
     sourceFilter.onchange = () => { source = sourceFilter.value; filterChanged() }
     sort.onchange = () => { order = sort.value; filterChanged() }
@@ -812,7 +894,7 @@ function pickNodeDialog(target = {}) {
       const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)))
       rows[next]?.focus(); if (rows[next]) choose(rows[next].dataset.node)
     }
-    dialogOnSnapshot = (latest) => { snapshot = latest; nodes = latest.nodes || []; draw() }
+    dialogOnSnapshot = (latest) => { snapshot = latest; nodes = latest.nodes || []; snapshotSeq++; draw() }
     draw(true)
   }, { wide: true, kind: "picker" })
 }
@@ -869,7 +951,7 @@ function accountDialog(account, provider, { focusExits = false } = {}) {
         // 轮询刷新会重新启用所有操作按钮，用 unavailable 标记保持「没有改动时不可点」
         const idle = !valid || (next === current && (next < 2 || strategy.value === (account.strategy || "round-robin")))
         apply.dataset.unavailable = String(idle)
-        apply.disabled = idle || !!pending
+        apply.disabled = idle || !!(pending || getSnapshot()?.task) || !window.magpie?.options?.set
       }
       count.oninput = count.onchange = strategy.onchange = sync; sync()
       count.onkeydown = (event) => { if (event.key === "Enter" && !apply.disabled) { event.preventDefault(); apply.click() } }
@@ -1047,7 +1129,7 @@ function tick() {
 }
 function heartbeat(force = false) {
   const persistPreferences = preferenceRevision > savedPreferenceRevision
-  if (document.visibilityState === "hidden" || pending || heartbeatWriting || !window.magpie?.options?.set || !force && !persistPreferences && Date.now() - hbAt < 5 * 60_000) return
+  if (!isVisible() || pending || heartbeatWriting || !window.magpie?.options?.set || !force && !persistPreferences && Date.now() - hbAt < 5 * 60_000) return
   hbAt = Date.now(); heartbeatId = "p-" + hbAt + "-" + Math.random().toString(36).slice(2, 8)
   const revision = preferenceRevision
   const options = { request: { id: heartbeatId, action: "page-seen", wake: force } }
@@ -1080,30 +1162,49 @@ async function restorePagePreferences() {
 }
 function scheduleRead(delay = 5000) {
   clearTimeout(pollTimer)
-  if (document.visibilityState !== "hidden") pollTimer = setTimeout(readData, delay)
+  if (isVisible()) pollTimer = setTimeout(readData, delay)
 }
 function readData() {
-  if (readInFlight || document.visibilityState === "hidden") return
+  if (readInFlight || !isVisible()) return
   readInFlight = true
-  const script = document.createElement("script"), previous = window.__ZE__
-  if (!window.EgressService) script.src = "data.js?t=" + Date.now()
-  let done = false
-  const finish = (loaded) => {
+  const previous = window.__ZE__
+  let script = null, controller = null, done = false
+  const finish = (loaded, unchanged = false) => {
     if (done) return; done = true
-    clearTimeout(timeout); script.remove(); readInFlight = false
+    clearTimeout(timeout)
+    if (script) script.remove()
+    if (readAbort === controller) readAbort = null
+    readInFlight = false
     if (loaded) {
       lastReadError = ""
       if ((window.__ZE__?.snapshot?.updated || 0) < (previous?.snapshot?.updated || 0)) window.__ZE__ = previous
       noteRequests(getSnapshot())
-      try { render(getSnapshot()) } catch (error) { console.error(error) }
+      try { render(getSnapshot(), false, { unchanged }) } catch (error) { console.error(error) }
     } else tick()
     heartbeat(); scheduleRead(loaded ? (pending ? 2000 : 5000) : 1500)
   }
-  const timeout = setTimeout(() => finish(false), 12_000)
-  script.onload = () => finish(true); script.onerror = () => finish(false)
+  const timeout = setTimeout(() => {
+    try { controller?.abort() } catch {}
+    finish(false)
+  }, 12_000)
   if (window.EgressService) {
-    window.EgressService.readSnapshot().then((value) => { if (!done) { window.__ZE__ = value; finish(true) } }, (error) => { lastReadError = error.message; finish(false) })
-  } else document.head.append(script)
+    controller = typeof AbortController === "function" ? new AbortController() : null
+    readAbort = controller
+    window.EgressService.readSnapshot(controller?.signal).then((value) => {
+      if (done) return
+      window.__ZE__ = value
+      finish(true, !!value?.unchanged)
+    }, (error) => {
+      if (done) return
+      if (isVisible()) lastReadError = error?.message || String(error)
+      finish(false)
+    })
+  } else {
+    script = document.createElement("script")
+    script.src = "data.js?t=" + Date.now()
+    script.onload = () => finish(true); script.onerror = () => finish(false)
+    document.head.append(script)
+  }
 }
 function refreshData() { heartbeat(true); readData() }
 document.addEventListener("click", (event) => {
@@ -1128,7 +1229,12 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault(); switchTab("egress"); document.querySelector('[data-focus-key="account-search"]')?.focus()
   }
 })
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") clearTimeout(pollTimer); else refreshData() })
+const handleVisibility = () => {
+  if (!isVisible()) { clearTimeout(pollTimer); try { readAbort?.abort() } catch {} }
+  else refreshData()
+}
+document.addEventListener("visibilitychange", handleVisibility)
+window.magpie?.onVisibility?.(handleVisibility)
 document.querySelector('[data-act="check"]').prepend(icon("activity"))
 $("settings-button").prepend(icon("cog"))
 // Inside magpie the host's own bar already names the plugin.
@@ -1183,4 +1289,4 @@ window.magpie?.onAction?.((event) => {
 globalThis.EgressNavigation?.onConnection(() => { if (getSnapshot()) renderProviderSidebar(totals(getSnapshot())) })
 noteRequests(getSnapshot()); render(getSnapshot()); scheduleRead(500)
 restorePagePreferences()
-setInterval(tick, 1000)
+setInterval(() => { if (isVisible()) tick() }, 1000)

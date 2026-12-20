@@ -5,7 +5,7 @@ import { mkdirSync, appendFileSync, readFileSync, existsSync, unlinkSync, statSy
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { setTimeout as delay } from "node:timers/promises"
-import { loadConfig, loadRawConfig, migrateClaimSchedule, saveConfig, loadSnapshot, writeSnapshot, loadRecords, clearRecords, dataDir, resolveBaseDir } from "./lib/store.mjs"
+import { loadConfig, loadRawConfig, migrateClaimSchedule, saveConfig, loadSnapshot, loadRecords, clearRecords, dataDir, resolveBaseDir } from "./lib/store.mjs"
 import { loadState, syncAll } from "./lib/egress.mjs"
 import { ensureBackend } from "./lib/mihomo.mjs"
 import { loadBindings, migrateBindings, bindingOf, exitPortsOf, isMultiExit, proxyUrlOf, MAX_EXITS, exitsLimit } from "./lib/bindings.mjs"
@@ -123,66 +123,86 @@ const noteRequestId = (patch, result) => {
   saveConfig(rememberReceipt(cfg0(), patch.id, result))
 }
 
-// Serialize snapshot writes: a slower, older projection cannot overwrite a newer one.
+// Serialize and coalesce snapshot writes: a slower, older projection cannot overwrite a newer one,
+// and bursts of heartbeats or task updates share a single follow-up refresh instead of queuing.
 // The latest snapshot stays in memory for /api/status; disk copies are refreshed only
 // when the content changes, or every 30 s so readers of the files still see it is alive.
-let feedChain = Promise.resolve(), memorySnapshot = null, writtenBody = "", revisionBody = "", snapshotRevision = 0, writtenAt = 0, tickFeeding = false
+let feedRunning = null, feedQueued = null, memorySnapshot = null, memorySnapshotJson = "", writtenBody = "", revisionBody = "", snapshotRevision = 0, writtenAt = 0, tickFeeding = false, kernelWatchdogRunning = false
+async function runFeedPage() {
+  try {
+    const cfg = cfg0(), state = loadState(cfg), bindings = loadBindings(), records = loadRecords()
+    let rawProviders = [], authenticatedEmails = [], providerError = ""
+    try { rawProviders = listProviders() } catch (error) { providerError = String(error.message) }
+    try { authenticatedEmails = authAccounts().map((a) => a.email) } catch {}
+    const providers = providersView({ providers: rawProviders, cfg, bindings, state, records, authenticatedEmails })
+    let sources
+    try { sources = await sourcesSummary(cfg) }
+    catch (error) { sources = { subscriptions: [], sub: {}, pool: {}, total: 0, error: String(error.message) } }
+    const { poolText, ...publicConfig } = cfg
+    const now = Date.now()
+    const snapshot = {
+      updated: 0, port: livePort,
+      config: { ...publicConfig, poolText: "" },
+      version: { plugin: PLUGIN_VERSION, app: appVersion(), remote: remoteVersionInfo() },
+      runtime: { platform: process.platform, arch: process.arch, magpieDir: magpieDir(), dataDir: dataDir(), baseDir: resolveBaseDir(cfg), browser: !!chromePath(), displayReady: displayReady(), coreInstalled: existsSync(binPath(resolveBaseDir(cfg))), url: `http://127.0.0.1:${livePort}/` },
+      task: tasks.active ? { ...tasks.active } : null,
+      egress: {
+        hasState: !!state, withGroups: !!state?.withGroups, created: state?.created ?? null,
+        lastCheck: state?.last_check?.ts ? state.last_check.ts * 1000 : null,
+        lastZcode: state?.last_zcode_ts ? state.last_zcode_ts * 1000 : null,
+        lastReseed: state?.last_reseed ? state.last_reseed * 1000 : null,
+        error: state?.last_check?.error ?? "",
+        assignments: state?.assignments ?? {},
+        spares: (state?.spares ?? []).map((spare, i) => ({ port: Number(cfg.spareBase) + i, node: spare.node, ip: spare.ip })),
+      },
+      claims: {
+        enabled: !!cfg.claimEnabled, inWindow: inClaimWindow(cfg), nextWindowAt: nextWindowAt(cfg),
+        today: claimsToday(records).total, lastRunAt: lastClaimAt || null, lastResult: lastClaimResult,
+      },
+      sources, nodes: nodeInsights(listNodeNames(cfg)),
+      onboard: {
+        legacyDir: process.platform === "linux" && resolveBaseDir(cfg) === "/opt/zcode-egress" && existsSync("/opt/zcode-egress/docker-compose.yml") ? "/opt/zcode-egress" : null,
+        hasState: !!state, stateWithGroups: !!state?.withGroups,
+        ...accountTotals(providers), managed: providers.filter((p) => p.managed).map((p) => p.id),
+        baseDir: resolveBaseDir(cfg), error: providerError,
+      },
+      check: { lastAt: lastCheckAt || null, lastResult: lastCheckResult, intervalMin: cfg.checkIntervalMin },
+      providers, records: records.slice(-100).reverse(), lastPageSeen: 0,
+    }
+    const body = JSON.stringify(snapshot)
+    snapshot.updated = now
+    snapshot.lastPageSeen = lastPageSeen
+    const snapshotJson = body.startsWith('{"updated":0,') && body.endsWith(',"lastPageSeen":0}')
+      ? `{"updated":${now},${body.slice(13, -18)},"lastPageSeen":${lastPageSeen}}`
+      : JSON.stringify(snapshot)
+    memorySnapshot = snapshot
+    memorySnapshotJson = snapshotJson
+    lastSnapshot = Date.now()
+    if (body !== revisionBody) { revisionBody = body; snapshotRevision++ }
+    if (body !== writtenBody || lastSnapshot - writtenAt >= 30_000) {
+      writeFileAtomic(join(dataDir(), "snapshot.json"), snapshotJson + "\n")
+      writtenBody = body; writtenAt = lastSnapshot
+      // Compatibility for the optional Settings panel and old sandbox pages.
+      // A read-only package must never prevent the service UI from updating.
+      try { writeFileAtomic(join(pageDir, "data.js"), `window.__ZE__ = {"port":${livePort},"updated":${now},"snapshot":${snapshotJson}};\n`, { mode: 0o600 }) } catch {}
+    }
+    return snapshot
+  } catch (error) { slog("feedPage: " + String(error.message)); return null }
+}
 function feedPage() {
-  feedChain = feedChain.catch(() => {}).then(async () => {
-    try {
-      const cfg = cfg0(), state = loadState(cfg), bindings = loadBindings(), records = loadRecords()
-      let rawProviders = [], authenticatedEmails = [], providerError = ""
-      try { rawProviders = listProviders() } catch (error) { providerError = String(error.message) }
-      try { authenticatedEmails = authAccounts().map((a) => a.email) } catch {}
-      const providers = providersView({ providers: rawProviders, cfg, bindings, state, records, authenticatedEmails })
-      let sources
-      try { sources = await sourcesSummary(cfg) }
-      catch (error) { sources = { subscriptions: [], sub: {}, pool: {}, total: 0, error: String(error.message) } }
-      const { poolText, ...publicConfig } = cfg
-      const snapshot = {
-        updated: Date.now(), port: livePort,
-        config: { ...publicConfig, poolText: "" },
-        version: { plugin: PLUGIN_VERSION, app: appVersion(), remote: remoteVersionInfo() },
-        runtime: { platform: process.platform, arch: process.arch, magpieDir: magpieDir(), dataDir: dataDir(), baseDir: resolveBaseDir(cfg), browser: !!chromePath(), displayReady: displayReady(), coreInstalled: existsSync(binPath(resolveBaseDir(cfg))), url: `http://127.0.0.1:${livePort}/` },
-        task: tasks.active ? { ...tasks.active } : null,
-        egress: {
-          hasState: !!state, withGroups: !!state?.withGroups, created: state?.created ?? null,
-          lastCheck: state?.last_check?.ts ? state.last_check.ts * 1000 : null,
-          lastZcode: state?.last_zcode_ts ? state.last_zcode_ts * 1000 : null,
-          lastReseed: state?.last_reseed ? state.last_reseed * 1000 : null,
-          error: state?.last_check?.error ?? "",
-          assignments: state?.assignments ?? {},
-          spares: (state?.spares ?? []).map((spare, i) => ({ port: Number(cfg.spareBase) + i, node: spare.node, ip: spare.ip })),
-        },
-        claims: {
-          enabled: !!cfg.claimEnabled, inWindow: inClaimWindow(cfg), nextWindowAt: nextWindowAt(cfg),
-          today: claimsToday(records).total, lastRunAt: lastClaimAt || null, lastResult: lastClaimResult,
-        },
-        sources, nodes: nodeInsights(listNodeNames(cfg)),
-        onboard: {
-          legacyDir: process.platform === "linux" && resolveBaseDir(cfg) === "/opt/zcode-egress" && existsSync("/opt/zcode-egress/docker-compose.yml") ? "/opt/zcode-egress" : null,
-          hasState: !!state, stateWithGroups: !!state?.withGroups,
-          ...accountTotals(providers), managed: providers.filter((p) => p.managed).map((p) => p.id),
-          baseDir: resolveBaseDir(cfg), error: providerError,
-        },
-        check: { lastAt: lastCheckAt || null, lastResult: lastCheckResult, intervalMin: cfg.checkIntervalMin },
-        providers, records: records.slice(-100).reverse(), lastPageSeen,
-      }
-      memorySnapshot = snapshot
-      lastSnapshot = Date.now()
-      const body = JSON.stringify({ ...snapshot, updated: 0, lastPageSeen: 0 })
-      if (body !== revisionBody) { revisionBody = body; snapshotRevision++ }
-      if (body !== writtenBody || lastSnapshot - writtenAt >= 30_000) {
-        writeSnapshot(snapshot)
-        writtenBody = body; writtenAt = lastSnapshot
-        // Compatibility for the optional Settings panel and old sandbox pages.
-        // A read-only package must never prevent the service UI from updating.
-        try { writeFileAtomic(join(pageDir, "data.js"), `window.__ZE__ = ${JSON.stringify({ port: livePort, updated: snapshot.updated, snapshot })};\n`, { mode: 0o600 }) } catch {}
-      }
-      return snapshot
-    } catch (error) { slog("feedPage: " + String(error.message)); return null }
-  })
-  return feedChain
+  if (!feedRunning) {
+    feedRunning = runFeedPage().finally(() => { feedRunning = null })
+    return feedRunning
+  }
+  if (!feedQueued) {
+    feedQueued = feedRunning.catch(() => {}).then(() => {
+      const next = runFeedPage()
+      feedRunning = next.finally(() => { if (feedRunning === next) feedRunning = null })
+      feedQueued = null
+      return feedRunning
+    })
+  }
+  return feedQueued
 }
 
 // flock also protects against the legacy cron job. Bound captured output and kill
@@ -380,10 +400,17 @@ const server = createServer(async (req, res) => {
     try { url = new URL(req.url, `http://127.0.0.1:${livePort}`) } catch { throw new HttpError(400, "无效的请求地址") }
     const path = url.pathname
     if (serveDashboard(req, res, path, uiToken)) return
-    if (req.method === "GET" && path === "/api/status") return sendJson(res, 200, {
-      ok: true, service: SERVICE, gen: GEN, pid: process.pid, startedAt, port: livePort, dataDir: dataDir(), magpieDir: magpieDir(),
-      snapshot: memorySnapshot ?? loadSnapshot(), lastCheckAt, lastClaimAt, running: !!tasks.active, task: tasks.active,
-    })
+    const sendStatusPayload = (extraHeaders = {}) => {
+      const meta = { ok: true, service: SERVICE, gen: GEN, pid: process.pid, startedAt, port: livePort, dataDir: dataDir(), magpieDir: magpieDir(), lastCheckAt, lastClaimAt, running: !!tasks.active, task: tasks.active }
+      if (memorySnapshot && memorySnapshotJson) {
+        const raw = JSON.stringify(meta)
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...extraHeaders })
+        res.end(`${raw.slice(0, -1)},"snapshot":${memorySnapshotJson}}`)
+        return
+      }
+      return sendJson(res, 200, { ...meta, snapshot: loadSnapshot() }, extraHeaders)
+    }
+    if (req.method === "GET" && path === "/api/status") return sendStatusPayload()
     if (req.method === "GET" && path === "/api/snapshot") {
       const snapshot = memorySnapshot ?? loadSnapshot()
       const etag = `W/"${startedAt}-${snapshotRevision}"`
@@ -398,10 +425,7 @@ const server = createServer(async (req, res) => {
         res.end()
         return
       }
-      return sendJson(res, 200, {
-        ok: true, service: SERVICE, gen: GEN, pid: process.pid, startedAt, port: livePort, dataDir: dataDir(), magpieDir: magpieDir(),
-        snapshot, lastCheckAt, lastClaimAt, running: !!tasks.active, task: tasks.active,
-      }, headers)
+      return sendStatusPayload(headers)
     }
     if (path === "/api/ui-preferences" && ["GET", "POST"].includes(req.method)) {
       const file = join(dataDir(), "ui-preferences.json")
@@ -468,9 +492,12 @@ const tick = async () => {
   // 内核看门狗：mihomo 挂了不该等到下一轮体检（默认 10 分钟）才发现，用户那边早就
   // 「连不上」了。只做 ensureBackend —— 它按 pid 判断存活、带启动锁，重复调用也不会
   // 并排拉起第二个内核。
-  if (!tasks.active && now - lastKernelTick >= 60_000) {
+  if (!tasks.active && !kernelWatchdogRunning && now - lastKernelTick >= 60_000) {
     lastKernelTick = now
-    void ensureBackend(cfg, { log: slog }).catch((error) => slog(`内核看门狗：${String(error.message).slice(0, 160)}`))
+    kernelWatchdogRunning = true
+    void ensureBackend(cfg, { log: slog })
+      .catch((error) => slog(`内核看门狗：${String(error.message).slice(0, 160)}`))
+      .finally(() => { kernelWatchdogRunning = false })
   }
   if (!tasks.active && shouldRunClaimTick(cfg, lastClaimTick, now)) {
     lastClaimTick = now

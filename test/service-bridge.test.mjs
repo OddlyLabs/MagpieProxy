@@ -39,3 +39,37 @@ test("service bridge reuses a tagged snapshot and applies fresh heartbeat timest
   assert.equal((await context.EgressService.readSnapshot()).snapshot.updated, 400)
   assert.equal(requests[3].headers["If-None-Match"], 'W/"next"')
 })
+
+test("service bridge surfaces HTTP status on non-JSON errors and ignores stale out-of-order reads", async () => {
+  const source = readFileSync(new URL("../page/service-bridge.js", import.meta.url), "utf8")
+  const deferred = []
+  let mode = "race"
+  const context = {
+    document: {
+      querySelector: () => ({ content: "synthetic-token" }),
+      documentElement: { dataset: {}, style: { setProperty() {} } },
+    },
+    location: { hash: "", href: "http://127.0.0.1:3468/" },
+    matchMedia: () => ({ matches: false }),
+    addEventListener() {},
+    fetch: () => {
+      if (mode === "html-error") return Promise.resolve(new Response("<html>502 Bad Gateway</html>", { status: 502, headers: { "Content-Type": "text/html" } }))
+      return new Promise((resolve) => deferred.push(resolve))
+    },
+    AbortSignal, URL, Math, Response, setTimeout,
+  }
+  context.window = context
+  context.parent = context
+  runInNewContext(source, context)
+
+  const first = context.EgressService.readSnapshot()
+  const second = context.EgressService.readSnapshot()
+  // 第二个请求先返回（新数据），第一个请求后返回（旧数据）不能覆盖缓存
+  deferred[1](new Response(JSON.stringify({ ok: true, service: "magpie-zcode-egress", port: 3468, snapshot: { updated: 999 } }), { headers: { ETag: 'W/"new"' } }))
+  assert.equal((await second).snapshot.updated, 999)
+  deferred[0](new Response(JSON.stringify({ ok: true, service: "magpie-zcode-egress", port: 3468, snapshot: { updated: 111 } }), { headers: { ETag: 'W/"old"' } }))
+  assert.equal((await first).snapshot.updated, 999)
+
+  mode = "html-error"
+  await assert.rejects(context.EgressService.readSnapshot(), /HTTP 502/)
+})

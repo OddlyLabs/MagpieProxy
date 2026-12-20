@@ -4,7 +4,7 @@
 
 ## 现在的状态
 
-- 版本 1.2.2，项目名 MagpieProxy，源码在 <https://github.com/OddlyLabs/MagpieProxy>，默认分支 `main`，标签 `v1.2.2`。
+- 版本 1.2.3，项目名 MagpieProxy，源码在 <https://github.com/OddlyLabs/MagpieProxy>，默认分支 `main`，标签 `v1.2.3`。
 - 仓库没有设置任何 topic。**不要加 `magpie-plugin`**（原因见 CLAUDE.md）。
 - 安装方式三种：`magpie plugin add github:OddlyLabs/MagpieProxy`（README 的 Add to magpie）、Windows 安装包（`Install.cmd`）、macOS / Linux 目录安装（`install.sh`）。
 - magpie 官方的 Add to magpie 导入链接只能添加模型供应商，不能安装插件。所以 README 里的官方徽章指向 `#add-to-magpie` 一节，由一条命令完成添加。官方以后支持插件链接时，把徽章换成真正的链接。

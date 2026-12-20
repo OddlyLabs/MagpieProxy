@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "nod
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { createHash } from "node:crypto"
-import { check, loadState, saveState, setExits, unbindAccount, swapPort, reviveFront, syncAll } from "../lib/egress.mjs"
+import { check, loadState, saveState, setExits, unbindAccount, swapPort, reviveFront, syncAll, pruneUndefinedExits } from "../lib/egress.mjs"
 import { buildEgressConfig, validateEgressConfig, writeConfig, frontName, LB_STRATEGIES, LB_TEST_URL } from "../lib/mihomo.mjs"
 import { loadBindings, saveBindings, bindingPorts, portOwners, exitPortsOf, isMultiExit, proxyPortOf, proxyUrlOf, frontsOf, MAX_EXITS, DEFAULT_MAX_EXITS, exitsLimit } from "../lib/bindings.mjs"
 import { applyConfigPatch } from "../lib/config.mjs"
@@ -320,4 +320,25 @@ test("exit groups hold their own node and the spares, not every node in use", ()
   assert.deepEqual(validateEgressConfig(config), [])
   assert.deepEqual(config["proxy-groups"].find((g) => g.name === "eg-17902").proxies, ["B", "C"])
   assert.deepEqual(config["proxy-groups"].find((g) => g.name === "spare-17931").proxies.slice().sort(), ["A", "B", "C", "D", "E"])
+})
+
+test("pruneUndefinedExits keeps front when 2 exits remain and clears it when only primary remains", (t) => {
+  const { cfg } = fixture(t, { multi: true })
+  const st = loadState(cfg), b = loadBindings()
+  // 移除 3 出口里的 1 个追加出口（E）：仍剩主出口 A + 追加出口 D，应保留 front 和 strategy
+  const r1 = pruneUndefinedExits(cfg, st, b, proxies.filter((p) => p.name !== "E"))
+  assert.equal(r1.changed, true)
+  const bind1 = loadBindings().bindings.atlas[KEY_ID]
+  assert.deepEqual(bind1.extra, [17903])
+  assert.equal(bind1.front, 17905)
+  assert.equal(bind1.strategy, "round-robin")
+  assert.equal(isMultiExit(bind1), true)
+  // 再移除最后一个追加出口（D）：只剩主出口 A，应同时清掉 extra / front / strategy
+  const r2 = pruneUndefinedExits(cfg, st, loadBindings(), proxies.filter((p) => p.name !== "E" && p.name !== "D"))
+  assert.equal(r2.changed, true)
+  const bind2 = loadBindings().bindings.atlas[KEY_ID]
+  assert.equal(bind2.extra, undefined)
+  assert.equal(bind2.front, undefined)
+  assert.equal(bind2.strategy, undefined)
+  assert.equal(isMultiExit(bind2), false)
 })
