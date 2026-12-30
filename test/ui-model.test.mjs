@@ -18,6 +18,10 @@ test("account states expose failed, blocked, expired, unbound and disabled state
   assert.equal(accountState(account).key, "healthy")
   for (const [patch, key] of [[{ port: null }, "pending"], [{ ip: null }, "offline"], [{ zcode: "405" }, "blocked"], [{ lapsed: true }, "login"], [{ on: false }, "disabled"], [{ proxyMismatch: true }, "unsynced"], [{ zcode: "000" }, "timeout"]]) assert.equal(accountState({ ...account, ...patch }).key, key)
 })
+test("account states flag duplicate identities and missing login state", () => {
+  assert.equal(accountState({ ...account, duplicateIds: ["alice@example.com · Team"] }).key, "duplicate")
+  assert.equal(accountState({ ...account, loginMissing: true }).key, "login")
+})
 test("heartbeat-only updates do not invalidate the account DOM", () => {
   const before = { updated: 1000, lastPageSeen: 500, providers: [], config: { claimHour: 19 } }
   const after = { ...before, updated: 2000, lastPageSeen: 2000, config: { ...before.config, lastRequest: "heartbeat", requestResults: [] } }

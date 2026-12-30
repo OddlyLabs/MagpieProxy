@@ -25,6 +25,8 @@ globalThis.EgressUI = (() => {
     if (exits.length && down && down < exits.length) return { key: "degraded", tone: "warn", label: "部分出口异常", detail: `${exits.length} 个出口中有 ${down} 个未探测到出口 IP，流量已自动绕开，体检会尝试更换备用节点` }
     if (exits.length ? down === exits.length : !a.ip) return { key: "offline", tone: "bad", label: "出口异常", detail: "最近一次探测未能获取出口 IP，请运行体检" }
     if (a.zcode === "405") return { key: "blocked", tone: "bad", label: "访问被拦", detail: "ZCode 拦截了此出口，体检会尝试更换备用节点" }
+    if (a.duplicateIds?.length) return { key: "duplicate", tone: "warn", label: "重复身份", detail: `检测到 ${a.duplicateIds.length} 个大小写或空白不同的重复账号标识，请保留一个绑定` }
+    if (a.loginMissing) return { key: "login", tone: "warn", label: "登录态缺失", detail: "供应商登录态暂时不可读，绑定已保留，恢复登录后会自动同步" }
     if (a.hasJwt === false || a.lapsed) return { key: "login", tone: "warn", label: "需重新登录", detail: "请在供应商页面重新登录此账号" }
     if (a.on === false) return { key: "disabled", tone: "muted", label: "已停用", detail: "此账号在供应商中已停用" }
     if (a.proxyMismatch) return { key: "unsynced", tone: "warn", label: "待同步", detail: "magpie 的代理配置与绑定不一致，可在设置中同步" }

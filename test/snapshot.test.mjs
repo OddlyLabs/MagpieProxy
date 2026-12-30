@@ -27,3 +27,32 @@ test("pending totals ignore unmanaged bindings and include newly discovered acco
   const result = providersView({ providers, cfg: { managedProviders: [] }, bindings, state: null })
   assert.deepEqual(accountTotals(result), { accounts: 0, accountsBound: 0, pending: 0 })
 })
+test("normalized account aliases keep the live legacy binding", () => {
+  const duplicateProvider = [{ id: "codex", name: "Codex", kind: "keys", accounts: [{
+    id: "alice@example.com · team", label: "alice@example.com · team", aliases: ["Alice@example.com · Team", "alice@example.com · team"], via: "names",
+  }], proxies: { "alice@example.com · team": "socks5://127.0.0.1:17902" }, proxyAliases: {
+    "alice@example.com · team": ["Alice@example.com · Team", "alice@example.com · team"],
+  } }]
+  const result = providersView({
+    providers: duplicateProvider,
+    cfg: { managedProviders: ["codex"] },
+    bindings: { bindings: { codex: {
+      "Alice@example.com · Team": { port: 17901 },
+      "alice@example.com · team": { port: 17902 },
+    } } },
+    state: { assignments: { 17901: { ip: null }, 17902: { ip: "198.51.100.2" } }, last_check: { ports: {} } },
+  })
+  assert.equal(result[0].accounts.length, 1)
+  assert.equal(result[0].accounts[0].port, 17902)
+  assert.deepEqual(result[0].accounts[0].duplicateIds, ["Alice@example.com · Team"])
+})
+test("authenticated legacy aliases prevent a false missing-login warning", () => {
+  const provider = [{ id: "zcode", name: "ZCode", kind: "login", accounts: [{
+    id: "alice@example.com · team", label: "alice@example.com · team", aliases: ["Alice@example.com · Team", "alice@example.com · team"], via: "names",
+  }], proxies: { "alice@example.com · team": "socks5://127.0.0.1:17902" }, proxyAliases: {
+    "alice@example.com · team": ["Alice@example.com · Team", "alice@example.com · team"],
+  } }]
+  const result = providersView({ providers: provider, cfg: { managedProviders: ["zcode"] }, authenticatedEmails: ["Alice@example.com · Team"] })
+  assert.equal(result[0].accounts[0].hasJwt, true)
+  assert.equal(result[0].accounts[0].loginMissing, false)
+})
